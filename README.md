@@ -88,7 +88,7 @@ Every key is optional; without them the site runs on keyless sources. Set them a
 | `ADSBLOL_KEY` | [adsb.lol](https://www.adsb.lol/request) (free) | 1,000 requests a day instead of 500, so adsb.lol is asked every 90 s instead of every 3 min |
 | `FLYITALY_KEY` | [FlyItalyADSB](https://flyitalyadsb.com/data/api/) | A second position feed (free key) |
 | `AIRPLANES_LIVE_KEY` | [airplanes.live](https://airplanes.live) | Another position feed |
-| `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` | [OpenSky Network](https://opensky-network.org) | Backup position feed |
+| `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` (or `clientId`, `clientSecret`, as in OpenSky's credentials file) | [OpenSky Network](https://opensky-network.org) API client | Sees CCU's ground traffic; asked every 25 s with a client instead of every 4 min |
 | `READSB_URL` | Your own receiver | Positions from a local ADS-B receiver (readsb `aircraft.json`) |
 | `AIRLABS_KEY`, `SERPAPI_KEY`, `AVIATIONSTACK_KEY` | Schedule providers | Live gates and confirmed routes, within each free tier's monthly budget |
 
