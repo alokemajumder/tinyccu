@@ -340,6 +340,62 @@ dd {
 .row .st.air {
 	color: #9cc8ff;
 }
+.row .st.mem {
+	color: #f0b35a;
+}
+
+/* Map ring colours, explained under the flight board. */
+.legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 14px;
+	margin: 10px 0 0;
+	font-size: 11px;
+	color: var(--muted);
+}
+.legend i {
+	display: inline-block;
+	width: 10px;
+	height: 7px;
+	margin-right: 5px;
+	border: 2px solid var(--c);
+	border-radius: 50%;
+	vertical-align: -1px;
+}
+.legend i.dash {
+	border-style: dashed;
+}
+
+/* Flight list filter: All / Air / Ground / Gates. */
+.seg {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 2px;
+	padding: 2px;
+	margin: 2px 0 8px;
+	border-radius: 9px;
+	background: rgba(255, 255, 255, 0.06);
+}
+.seg button {
+	padding: 6px 2px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--muted);
+	font: 600 12px/1 inherit;
+	font-family: inherit;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.seg button b {
+	margin-left: 4px;
+	font-weight: 500;
+	opacity: 0.7;
+}
+.seg button[aria-selected="true"] {
+	background: rgba(255, 255, 255, 0.14);
+	color: #fff;
+}
 
 /* Logbook: stamps. */
 .stamps {
@@ -538,7 +594,15 @@ dd {
 }
 
 /* Back to the whole airport. */
-#home {
+#horizon {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	opacity: 0;
+	background: linear-gradient(to bottom, var(--horizon, rgb(214, 226, 236)) 0%, var(--horizon, rgb(214, 226, 236)) 6%, transparent 48%);
+}
+#home,
+#tilt {
 	position: fixed;
 	right: 14px;
 	bottom: 48px;
@@ -557,11 +621,16 @@ dd {
 	z-index: 5;
 	transition: background 0.15s, transform 0.15s;
 }
-#home:hover {
+#home:hover,
+#tilt:hover {
 	background: rgba(22, 26, 36, 0.88);
 }
-#home:active {
+#home:active,
+#tilt:active {
 	transform: scale(0.94);
+}
+#tilt {
+	bottom: 94px;
 }
 
 /* ---- Small screens ------------------------------------------------------------------------ */
@@ -1240,6 +1309,9 @@ html.retro #summary {
 	html:not(.retro) #home {
 		bottom: 14px;
 	}
+	html:not(.retro) #tilt {
+		bottom: 60px;
+	}
 
 	/* The flight card: a dark glass card at the top right. */
 	html:not(.retro) #card {
@@ -1447,4 +1519,101 @@ html:not(.retro) #live-pill:empty {
 	margin: 4px 0 10px;
 	font: 13px/1.4 var(--sans);
 	color: #a7afbb;
+}
+
+/* ---- Phones, realistic style: a status strip, the panel as a bottom sheet -------------------- */
+#mstat {
+	display: none;
+}
+@media (max-width: 760px) {
+	html:not(.retro) #mstat {
+		position: fixed;
+		left: 10px;
+		bottom: 44px;
+		z-index: 4;
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		max-width: calc(100vw - 72px);
+		padding: 7px 11px;
+		border-radius: 999px;
+		background: rgba(22, 26, 36, 0.78);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+		color: #c9d0da;
+		font: 12px/1 var(--sans);
+		white-space: nowrap;
+		overflow: hidden;
+	}
+	html:not(.retro) #mstat b {
+		color: #fff;
+		font-weight: 600;
+	}
+	html:not(.retro) #mstat span {
+		opacity: 0.4;
+	}
+	html:not(.retro) #mstat i {
+		width: 7px;
+		height: 7px;
+		margin-right: 2px;
+		border-radius: 50%;
+		background: #8a93a0;
+	}
+	html:not(.retro) #mstat i.on {
+		background: #4ade80;
+		box-shadow: 0 0 6px #4ade80;
+	}
+	/* The hint would sit on the strip: the strip says enough. */
+	html:not(.retro) #hint {
+		display: none;
+	}
+	html:not(.retro) #drawer {
+		left: 6px;
+		right: 6px;
+		bottom: 34px;
+		height: min(62vh, 560px);
+		border-radius: 16px 16px 0 0;
+		background: rgba(18, 22, 31, 0.94);
+		backdrop-filter: blur(14px);
+		-webkit-backdrop-filter: blur(14px);
+		box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.4);
+	}
+	/* The flight card: a bottom sheet with a short photo. */
+	html:not(.retro) #card {
+		left: 6px;
+		right: 6px;
+		top: auto;
+		bottom: 34px;
+		width: auto;
+		transform: none;
+		max-height: 56vh;
+		overflow: auto;
+		grid-template-columns: 1fr;
+		border-radius: 16px 16px 0 0;
+		animation: sheet 0.2s ease-out;
+	}
+	@keyframes sheet {
+		from {
+			transform: translateY(24px);
+			opacity: 0;
+		}
+	}
+	html:not(.retro) #card .photo > a,
+	html:not(.retro) #card .photo.loading {
+		max-height: 150px;
+		aspect-ratio: auto;
+	}
+	html:not(.retro) #card .photo.loading {
+		height: 120px;
+	}
+	/* Room for a sheet: the map buttons and strip hide while one is open. */
+	body:has(#drawer:not([hidden])) #mstat,
+	body:has(#drawer:not([hidden])) #tilt,
+	body:has(#drawer:not([hidden])) #home,
+	body:has(#card:not([hidden])) #mstat,
+	body:has(#card:not([hidden])) #tilt,
+	body:has(#card:not([hidden])) #home {
+		display: none;
+	}
 }
