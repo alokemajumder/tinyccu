@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Fix the map in OpenStreetMap
+    url: https://www.openstreetmap.org/#map=16/22.6539/88.4467
+    about: Taxiways, aprons and buildings come from OpenStreetMap; fixes there reach Tiny CCU on the next data rebuild.
+  - name: Report a security problem
+    url: https://github.com/alokemajumder/tinyccu/security/advisories/new
+    about: Please report vulnerabilities privately, not as a public issue.

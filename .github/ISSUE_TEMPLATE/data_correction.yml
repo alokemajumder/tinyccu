@@ -1,0 +1,29 @@
+name: Map or data correction
+description: A taxiway, bay, building, route or name is wrong or missing.
+labels: [data]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Most of the map comes from OpenStreetMap. If you can, fix it there too:
+        https://www.openstreetmap.org/#map=16/22.6539/88.4467
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong?
+      options:
+        - Runway, taxiway or apron
+        - Bay / stand number or position
+        - Building or terminal
+        - Taxiway name or sign
+        - Flight route or airline
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Where it is, what it should be, and how you know (a public source, photo or chart).
+    validations:
+      required: true

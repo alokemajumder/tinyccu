@@ -73,6 +73,12 @@ let MARGIN = 0;
 const backBase = document.createElement("canvas");
 const backLights = document.createElement("canvas");
 let baseJob = null;
+// If the browser discards a canvas (memory pressure, GPU reset), draw it again.
+for (const cv of [base, lights, backBase, backLights])
+	cv.addEventListener("contextrestored", () => {
+		baseJob = null;
+		baseDirty = true;
+	});
 
 function resize() {
 	DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -81,10 +87,15 @@ function resize() {
 	live.width = Math.round(W * DPR);
 	live.height = Math.round(H * DPR);
 	// The map is pixel art: drawn at 1/PIXEL resolution and shown with nearest-neighbour scaling.
-	MARGIN = Math.round(Math.max(W, H) * 0.3);
-	for (const cv of [base, lights, backBase, backLights]) {
+	MARGIN = Math.round(Math.max(W, H) * 0.2);
+	for (const cv of [base, backBase]) {
 		cv.width = Math.ceil((W + 2 * MARGIN) / PIXEL);
 		cv.height = Math.ceil((H + 2 * MARGIN) / PIXEL);
+	}
+	// Glows are soft: half resolution is indistinguishable and a quarter of the memory.
+	for (const cv of [lights, backLights]) {
+		cv.width = Math.ceil((W + 2 * MARGIN) / PIXEL / 2);
+		cv.height = Math.ceil((H + 2 * MARGIN) / PIXEL / 2);
 	}
 	for (const cv of [base, lights])
 		Object.assign(cv.style, {
@@ -437,11 +448,21 @@ function stepBaseJob(budget) {
 	lctx = backLights.getContext("2d");
 	sliceEnd = performance.now() + budget;
 	let done = false;
+	let failed = false;
 	try {
 		done = job.it.next().done;
+	} catch (err) {
+		// Never swap in a half-drawn map: log it and draw again on a later frame.
+		console.error("map redraw failed", err);
+		failed = true;
 	} finally {
 		[DPR, W, H, bctx, lctx] = saved;
 		Object.assign(cam, liveCam);
+	}
+	if (failed) {
+		baseJob = null;
+		baseDirty = true;
+		return;
 	}
 	if (!done) return;
 	// Swap the finished image in.
@@ -825,13 +846,17 @@ function* drawSolids(g, v) {
 		const b = ((sk.az + 180) * Math.PI) / 180;
 		const sx = Math.sin(b) * len;
 		const sy = -Math.cos(b) * len;
-		if (shadowCv.width !== g.canvas.width || shadowCv.height !== g.canvas.height) {
-			shadowCv.width = g.canvas.width;
-			shadowCv.height = g.canvas.height;
+		// Half resolution: soft edges suit shadows, and it is a quarter of the memory.
+		const sw = Math.ceil(g.canvas.width / 2);
+		const sh = Math.ceil(g.canvas.height / 2);
+		if (shadowCv.width !== sw || shadowCv.height !== sh) {
+			shadowCv.width = sw;
+			shadowCv.height = sh;
 		}
 		const sg = shadowCv.getContext("2d");
 		sg.setTransform(1, 0, 0, 1, 0, 0);
-		sg.clearRect(0, 0, shadowCv.width, shadowCv.height);
+		sg.clearRect(0, 0, sw, sh);
+		sg.setTransform(0.5, 0, 0, 0.5, 0, 0);
 		sg.fillStyle = "rgb(20,30,10)";
 		let path = new Path2D();
 		let n = 0;
@@ -868,7 +893,7 @@ function* drawSolids(g, v) {
 		g.save();
 		g.setTransform(1, 0, 0, 1, 0, 0);
 		g.globalAlpha = 0.22 + 0.08 * Math.min(1, sk.el / 40);
-		g.drawImage(shadowCv, 0, 0);
+		g.drawImage(shadowCv, 0, 0, g.canvas.width, g.canvas.height);
 		g.restore();
 	}
 	if (performance.now() > sliceEnd) yield;
@@ -1310,8 +1335,8 @@ function drawTower(g) {
 function drawLights() {
 	const g = lctx;
 	g.setTransform(1, 0, 0, 1, 0, 0);
-	g.clearRect(0, 0, lights.width, lights.height);
-	g.setTransform(DPR, 0, 0, DPR, 0, 0);
+	g.clearRect(0, 0, g.canvas.width, g.canvas.height);
+	g.setTransform(DPR / 2, 0, 0, DPR / 2, 0, 0); // lights canvases are half resolution
 	const r = Math.max(1.2, 2.2 * Math.sqrt(cam.z));
 	const dot = (x, y, color, rr = r) => {
 		const [sx, sy] = toScreen(x, y);

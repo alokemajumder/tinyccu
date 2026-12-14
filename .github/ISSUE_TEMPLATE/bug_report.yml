@@ -1,0 +1,32 @@
+name: Bug report
+description: Something on the site is broken or looks wrong.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it?
+      description: Steps, the time it happened (IST), and the flight if it was about one aircraft.
+      placeholder: |
+        1. Open tinyccu.com
+        2. Tap 6E 6183
+        3. ...
+  - type: input
+    id: device
+    attributes:
+      label: Browser and device
+      placeholder: Chrome 131 on Android, Safari on iPhone 15, Firefox on Windows...
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot
+      description: Drag an image here if the problem is visual.

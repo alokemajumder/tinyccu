@@ -1,6 +1,6 @@
 """Build public/data/airport.json from raw OSM extracts in data/osm/*.osm.
 
-Raw extracts come from the OSM API (see scripts/fetch_osm.sh). Output is in local
+Raw extracts come from the OSM API (scripts/fetch_osm.sh downloads them). Output is in local
 metres around the aerodrome reference point: x east, y south (screen orientation).
 
 Run: uv run --no-project python scripts/build_airport.py

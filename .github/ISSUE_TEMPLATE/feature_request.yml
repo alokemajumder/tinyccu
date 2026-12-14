@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an idea for Tiny CCU.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: Describe the feature and what it would let you do or see.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: Who would enjoy it, and how often would it come up?
+  - type: textarea
+    id: data
+    attributes:
+      label: Data needed
+      description: If it needs new data (schedules, gates, audio...), do you know a free source that allows it?
