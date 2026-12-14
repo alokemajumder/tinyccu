@@ -153,7 +153,7 @@ function sunAzimuth(ms, lat, lon) {
 }
 
 function skyTime() {
-	if (HOUR == null) return mode === "recorded" && recordedMeta ? recordedNow() : Date.now();
+	if (HOUR == null) return Date.now();
 	// ?hour=H previews that IST hour today (IST = UTC+5:30).
 	const d = new Date();
 	return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0) + (HOUR - 5.5) * 3600_000;
@@ -1483,109 +1483,11 @@ let lastPollOk = 0;
 let lastSampleT = 0; // newest position time received; the next poll asks only for newer ones
 let liveSource = "";
 
-/*
- * Recorded traffic. When CCU is quiet for a while, or the live feeds are down, the page plays a
- * busy stretch of a real day from adsb.lol's open archive instead, always under a "Recorded"
- * banner, and goes back to live as soon as there is something to see. ?recorded=1 forces it.
- */
-const FORCE_RECORDED = QS.get("recorded") === "1";
-// Off until there is a recording with CCU's ground traffic in it (adsb.lol's archive loses
-// arrivals about 9 km out, below ~1,250 ft, and never sees the ground at CCU).
-const AUTO_RECORDED = false;
-let mode = FORCE_RECORDED ? "recorded" : "live";
-let recordedWhy = FORCE_RECORDED ? "asked" : ""; // asked | quiet | down
-let recordedMeta = null; // { label, shift, start, duration }
-let quietSince = null;
-let failSince = null;
-let stayLiveUntil = 0; // "Back to live" pressed: no automatic switch for a while
-const QUIET_MS = 5 * 60_000;
-const DOWN_MS = 90_000;
-
-/** Something to watch: moving on the ground, or low and near enough to be landing or leaving. */
-function activeCount(aircraft) {
-	return aircraft.filter((p) => (p.ground ? p.speed > 3 : p.alt < 10000 && Math.hypot(p.pos[0], p.pos[1]) < 40000)).length;
-}
-function setMode(next, why = "") {
-	if (next === mode && why === recordedWhy) return;
-	mode = next;
-	recordedWhy = next === "recorded" ? why : "";
-	if (next === "live") recordedMeta = null;
-	tracks.clear();
-	lastSampleT = 0;
-	delayMs = null;
-	playT = null;
-	quietSince = failSince = null;
-	tickerKey = "";
-	renderRecorded();
-}
-/** The recorded moment the map is showing, as ms since epoch. */
-function recordedNow() {
-	if (!recordedMeta) return null;
-	return (playT ?? Date.now() + clockOffset) - recordedMeta.shift;
-}
-function recordedClock() {
-	const t = recordedNow();
-	if (t == null) return "";
-	return new Date(t).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).replace(",", " ·") + " IST";
-}
-function renderRecorded() {
-	const el = $("#recorded");
-	if (!el) return;
-	el.hidden = mode !== "recorded";
-	if (el.hidden) return;
-	const why = recordedWhy === "quiet" ? "CCU is quiet right now." : recordedWhy === "down" ? "The live feeds are down right now." : "";
-	const html = `<b>Recorded</b><span class="when">${escapeHtml(recordedClock() || "loading…")}</span>${why ? `<span class="why">${why}</span>` : ""}<button type="button" id="back-live">Back to live</button>`;
-	if (el.dataset.html !== html) {
-		el.dataset.html = html;
-		el.innerHTML = html;
-		el.querySelector("#back-live").addEventListener("click", () => {
-			stayLiveUntil = Date.now() + 30 * 60_000;
-			if (FORCE_RECORDED) {
-				const u = new URL(location.href);
-				u.searchParams.delete("recorded");
-				history.replaceState(null, "", u);
-			}
-			setMode("live");
-		});
-	}
-}
-/** While recorded: look in on live now and then, and go back when there is something to see. */
-let lastLiveCheck = 0;
-async function checkLive() {
-	if (mode !== "recorded" || recordedWhy === "asked" || Date.now() - lastLiveCheck < 60_000) return;
-	lastLiveCheck = Date.now();
-	try {
-		const res = await fetch("/api/live", { cache: "no-store" });
-		if (!res.ok) return;
-		const j = await res.json();
-		if (j.source !== "none" && j.aircraft.length && (recordedWhy === "down" || activeCount(j.aircraft) > 0)) setMode("live");
-	} catch {}
-}
-
 async function poll() {
 	try {
-		const asked = mode;
-		const res = await fetch(`/api/${mode}${lastSampleT ? `?since=${lastSampleT}` : ""}`, { cache: "no-store" });
-		if (!res.ok && mode === "recorded") {
-			// No recording to play: stay on live, and do not try again for a while.
-			stayLiveUntil = Date.now() + 60 * 60_000;
-			setMode("live");
-			throw new Error(`recorded ${res.status}`);
-		}
+		const res = await fetch(`/api/live${lastSampleT ? `?since=${lastSampleT}` : ""}`, { cache: "no-store" });
 		if (!res.ok) throw new Error(res.status);
 		const j = await res.json();
-		if (asked !== mode) throw new Error("mode changed");
-		if (mode === "live") {
-			const t = Date.now();
-			failSince = j.source === "none" ? (failSince ?? t) : null;
-			quietSince = activeCount(j.aircraft) === 0 ? (quietSince ?? t) : null;
-			if (AUTO_RECORDED && t > stayLiveUntil && failSince && t - failSince > DOWN_MS) return setMode("recorded", "down"), setTimeout(poll, 0);
-			if (AUTO_RECORDED && t > stayLiveUntil && quietSince && t - quietSince > QUIET_MS) return setMode("recorded", "quiet"), setTimeout(poll, 0);
-		} else {
-			recordedMeta = j.recorded ?? null;
-			renderRecorded();
-			checkLive();
-		}
 		clockOffset = j.now - Date.now();
 		if (delayMs == null) {
 			// First answer: replay as far back as the server's history allows, up to REPLAY_MS.
@@ -1593,8 +1495,7 @@ async function poll() {
 			delayMs = Math.min(REPLAY_MS, Math.max(MIN_DELAY_MS, span - 4000));
 		}
 		liveSource = j.source;
-		$("#live-source").textContent =
-			mode === "recorded" ? "Right now you are watching recorded traffic from adsb.lol's open archive." : `Right now aircraft are coming from ${j.source}.`;
+		$("#live-source").textContent = `Right now aircraft are coming from ${j.source}.`;
 		const seen = new Set();
 		const now = Date.now() + clockOffset;
 		const trackFor = (p) => {
@@ -1616,7 +1517,7 @@ async function poll() {
 			if (isFixed(p)) continue;
 			seen.add(p.hex);
 			trackFor(p).info = p;
-			if (mode === "live") noteCollection(p);
+			noteCollection(p);
 		}
 		for (const [hex, tr] of Object.entries(j.trails ?? {})) {
 			seen.add(hex);
@@ -1659,10 +1560,6 @@ async function poll() {
 		renderTicker();
 	} catch (err) {
 		console.warn("live poll failed", err);
-		if (mode === "live") {
-			failSince ??= Date.now();
-			if (AUTO_RECORDED && Date.now() > stayLiveUntil && Date.now() - failSince > DOWN_MS) setMode("recorded", "down");
-		}
 	}
 	setTimeout(poll, POLL_MS);
 }
@@ -3100,10 +2997,7 @@ function renderList() {
 		sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("On the ground", groups.ground) + sec("Overhead", groups.over.slice(0, 12)) + sec("Airside vehicles", groups.veh);
 	const el = $("#page-flights");
 	el.innerHTML = html || `<p class="empty">NO TRAFFIC IN RANGE · Kolkata is quiet. Check back in a minute.</p>`;
-	el.innerHTML +=
-		mode === "recorded"
-			? `<p class="fine">Recorded traffic from ${escapeHtml(recordedClock())}, from adsb.lol's open archive (ODbL). Routes are schedule-based.</p>`
-			: `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, shown ${delayLabel()} behind real life so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
+	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, shown ${delayLabel()} behind real life so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
 	// Overflights (not landing or leaving CCU) just open their card; everything else flies there.
 	for (const r of el.querySelectorAll(".row"))
 		r.addEventListener("click", () => select(r.dataset.hex, !isOverflight(tracks.get(r.dataset.hex)?.info)));
@@ -3122,10 +3016,7 @@ function renderSummary(groups) {
 	if (el.textContent !== text) el.textContent = text;
 	const pill = $("#live-pill");
 	const ok = Date.now() - lastPollOk < 30_000;
-	const pillHtml =
-		mode === "recorded"
-			? `<i class="rec"></i>Recorded · ${moving + parked}`
-			: `<i class="${ok ? "on" : ""}"></i>${ok ? "Live" : "Reconnecting"} · ${moving + parked}`;
+	const pillHtml = `<i class="${ok ? "on" : ""}"></i>${ok ? "Live" : "Reconnecting"} · ${moving + parked}`;
 	if (pill.innerHTML !== pillHtml) pill.innerHTML = pillHtml;
 }
 
@@ -3227,7 +3118,7 @@ function updateCard(T) {
 		});
 	}
 	const ageEl = card.querySelector(".age");
-	const ageText = age == null ? "" : mode === "recorded" ? `Recorded ${recordedClock()}` : `${delayLabel()} behind real life`;
+	const ageText = age == null ? "" : `${delayLabel()} behind real life`;
 	if (ageEl && ageEl.textContent !== ageText) ageEl.textContent = ageText;
 }
 const WAKE = { A1: "light", A2: "small", A3: "medium", A4: "high-vortex", A5: "heavy", A7: "helicopter" };
@@ -3498,7 +3389,6 @@ function pick(x, y) {
 
 function tickClock() {
 	$("#clock").textContent = `${istParts().hm} IST`;
-	renderRecorded();
 	const nm = nextMetro();
 	$("#metro").textContent = nm ? `Next train from Jai Hind ~${nm} (estimated from the timetable).` : "Trains run from about 07:40 to 21:18.";
 }
@@ -3753,7 +3643,6 @@ async function boot() {
 	window.addEventListener("resize", resize);
 	tickClock();
 	setInterval(tickClock, 15_000);
-	renderRecorded();
 	$("#phase").textContent = PHASE_LABEL[currentSky.phase];
 	document.body.dataset.sky = currentSky.phase;
 	const groundP = REAL ? loadGround().catch(() => null) : null;

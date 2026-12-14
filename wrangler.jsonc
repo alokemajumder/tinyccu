@@ -18,6 +18,8 @@
     "code_update_strategy": { "mode": "immediate" }
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Radar"] }],
+  // Keep variables set in the dashboard (e.g. the OpenSky clientId) across deploys; secrets are kept anyway.
+  "keep_vars": true,
   "observability": { "enabled": true },
   "workers_dev": true,
   // Workers Custom Domains: Cloudflare creates the DNS records and certificates.
