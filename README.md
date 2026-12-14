@@ -10,6 +10,11 @@
 
 ![A flight card: Air India Express IX 1197 from Delhi, inbound 22 km out and descending, with a photo of the aircraft and a Follow button](docs/card.jpg)
 
+<p>
+  <img src="docs/retro.jpg" alt="The retro style on a laptop: pixel clouds, blocky green fields and runways, a top bar with the time, weather and runway in use, and a flight ticker along the bottom" width="72%">
+  <img src="docs/retro-phone.jpg" alt="The retro style on a phone: the wordmark and seven icon buttons fit across the top bar" width="25%">
+</p>
+
 Tiny CCU is a non-commercial, open-source project. It is not affiliated with the Airports Authority of India or any airline. **Not for navigation.**
 
 ## Features
