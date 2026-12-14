@@ -308,12 +308,13 @@ function minInterval(src: Source, env: Env) {
  * -------------------------------------------------------------------------------------------- */
 
 export default {
-	async fetch(req: Request, env: Env): Promise<Response> {
+	async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(req.url);
 		if (url.hostname === "www.tinyccu.com") {
 			url.hostname = "tinyccu.com";
 			return Response.redirect(url.toString(), 301);
 		}
+		if (url.pathname === "/api/photo") return photo(url, ctx);
 		if (url.pathname.startsWith("/api/")) {
 			const stub = env.RADAR.get(env.RADAR.idFromName("VECC"));
 			return stub.fetch(req);
@@ -745,6 +746,40 @@ function runwayInUse(dir?: number | string, kt?: number) {
 	if (typeof dir !== "number" || !kt || kt < 4) return null; // calm or variable: no inference
 	const headwind19 = Math.cos(((dir - 186) * Math.PI) / 180) * kt;
 	return headwind19 >= 0 ? "19L" : "01R";
+}
+
+/**
+ * A photo of one aircraft from Planespotters.net, by registration (or transponder hex). Their
+ * terms: show the photographer's name and link to the photo page. Cached for a day at the edge,
+ * so each aircraft is looked up at most once a day however many people open it.
+ */
+async function photo(url: URL, ctx: ExecutionContext): Promise<Response> {
+	const reg = (url.searchParams.get("reg") ?? "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 10);
+	const hex = (url.searchParams.get("hex") ?? "").toLowerCase().replace(/[^0-9a-f]/g, "").slice(0, 6);
+	if (!reg && !hex) return json({ error: "reg or hex needed" }, 3600, 400);
+	const key = new Request(`https://tinyccu.com/api/photo?${reg ? `reg=${reg}` : `hex=${hex}`}`);
+	const cache = caches.default;
+	const hit = await cache.match(key);
+	if (hit) return hit;
+	let body: { thumb?: string; w?: number; h?: number; link?: string; by?: string } = {};
+	try {
+		const res = await fetch(`https://api.planespotters.net/pub/photos/${reg ? `reg/${reg}` : `hex/${hex}`}`, {
+			headers: { "user-agent": UA, accept: "application/json" },
+			signal: AbortSignal.timeout(5000),
+		});
+		if (res.ok) {
+			const j: any = await res.json();
+			const p = j?.photos?.[0];
+			const t = p?.thumbnail_large ?? p?.thumbnail;
+			if (t?.src && p?.link)
+				body = { thumb: t.src, w: t.size?.width, h: t.size?.height, link: p.link, by: p.photographer };
+		}
+	} catch {
+		return json({}, 300); // try again later; do not cache the failure for long
+	}
+	const out = json(body, 86400);
+	ctx.waitUntil(cache.put(key, out.clone()));
+	return out;
 }
 
 function json(body: unknown, maxAge: number, status = 200) {

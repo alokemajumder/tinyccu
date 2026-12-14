@@ -14,7 +14,7 @@
 		<meta name="twitter:card" content="summary" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<link rel="preload" href="/data/airport.json" as="fetch" crossorigin />
-		<link rel="stylesheet" href="/style.css?v=mxnlm1hj" />
+		<link rel="stylesheet" href="/style.css?v=mxnly4kp" />
 		<script>
 			// Realistic by default; ?style=retro brings back the blocky look.
 			if (/[?&]style=retro\b/.test(location.search)) {
@@ -45,10 +45,12 @@
 				<span class="short" lang="bn">কলকাতা · VECC</span>
 			</div>
 			<div id="ticker">
+				<span id="live-pill" title="Aircraft on the map"></span>
 				<span id="phase" title="Light at the airport, from the sun's position"></span>
 				<span id="clock" title="Kolkata time (IST)"></span>
 				<span id="wx">Loading weather…</span>
 			</div>
+			<p id="summary" aria-live="polite"></p>
 			<nav>
 				<button data-page="flights" title="Flights" aria-label="Flights"><i aria-hidden="true">✈</i><span class="lbl">Flights</span><b id="count"></b></button>
 				<button data-page="logbook" title="Your logbook" aria-label="Logbook"><i aria-hidden="true">★</i><span class="lbl">Logbook</span></button>
@@ -67,7 +69,7 @@
 			<section class="page" id="page-logbook" hidden></section>
 			<section class="page" id="page-airport" hidden>
 				<p class="lede">
-					Netaji Subhas Chandra Bose International, Dum Dum. The planes here are real, drawn a few seconds behind live.
+					Netaji Subhas Chandra Bose International, Dum Dum. The planes here are real, shown two minutes behind real life.
 				</p>
 				<div id="metar-full" class="metar"></div>
 				<dl>
@@ -95,6 +97,7 @@
 					<li>Aircraft: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL), <a href="https://flyitalyadsb.com" target="_blank" rel="noopener">FlyItalyADSB</a> (CC BY-SA 4.0), <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> and <a href="https://opensky-network.org" target="_blank" rel="noopener">The OpenSky Network</a>, used under their non-commercial terms</li>
 					<li>Ground imagery: Contains modified <a href="https://dataspace.copernicus.eu/" target="_blank" rel="noopener">Copernicus Sentinel</a> data 2026 (scene of 28 January 2026, via the Earth Search open catalogue)</li>
 					<li>Taxiway names, signs and taxi network: <a href="https://gateway.x-plane.com/" target="_blank" rel="noopener">X-Plane Scenery Gateway</a> VECC scenery 103669 by SkyChek (GPL)</li>
+					<li>Aircraft photos: <a href="https://www.planespotters.net" target="_blank" rel="noopener">Planespotters.net</a>, credited to each photographer on the flight card</li>
 					<li>Routes: <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a> (schedule-based; can be wrong)</li>
 					<li>Weather: <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a> METAR, <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0)</li>
 					<li>Runway in use, metro times and parked aircraft are estimates.</li>
@@ -145,7 +148,7 @@
 			</div>
 		</div>
 
-		<script src="/config.js?v=mxnlm1hj"></script>
-		<script type="module" src="/app.js?v=mxnlm1hj"></script>
+		<script src="/config.js?v=mxnly4kp"></script>
+		<script type="module" src="/app.js?v=mxnly4kp"></script>
 	</body>
 </html>

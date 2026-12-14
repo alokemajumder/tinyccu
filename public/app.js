@@ -1397,6 +1397,70 @@ function drawLights() {
 	}
 }
 
+/**
+ * Sequenced flashing lights ("the rabbit"): a bright flash runs along each approach-light line
+ * toward the runway, twice a second, from dusk to dawn and in poor visibility.
+ */
+let approachLines = null;
+function buildApproachLines() {
+	approachLines = [];
+	const als = A.lights.filter((l) => l.kind === "als");
+	for (const t of A.thresholds) {
+		// The runway this threshold belongs to, and the direction out along the approach.
+		let best = null;
+		for (const rw of A.runways)
+			for (const [near, far] of [[rw.line[0], rw.line[1]], [rw.line[1], rw.line[0]]]) {
+				const d = Math.hypot(near[0] - t.at[0], near[1] - t.at[1]);
+				if (!best || d < best.d) best = { d, near, far };
+			}
+		if (!best) continue;
+		const L = Math.hypot(best.near[0] - best.far[0], best.near[1] - best.far[1]);
+		const ux = (best.near[0] - best.far[0]) / L;
+		const uy = (best.near[1] - best.far[1]) / L;
+		const pts = [];
+		for (const l of als) {
+			const dx = l.at[0] - t.at[0];
+			const dy = l.at[1] - t.at[1];
+			const along = dx * ux + dy * uy;
+			const across = Math.abs(-dx * uy + dy * ux);
+			if (along > 20 && along < 1100 && across < 12) pts.push({ at: l.at, along });
+		}
+		if (pts.length < 4) continue; // no approach lighting on this end
+		pts.sort((a, b) => b.along - a.along); // far to near: the flash runs toward the runway
+		approachLines.push({ ref: t.ref, pts, phase: Math.random() });
+	}
+}
+function drawApproachFlash(nowMs) {
+	const night = currentSky?.night ?? 0;
+	const lowVis = hazeAmount() > 0.25;
+	if (night < 0.35 && !lowVis) return;
+	approachLines ?? buildApproachLines();
+	const r = Math.max(2, 3.2 * Math.sqrt(cam.z));
+	const strength = Math.min(1, Math.max(night, lowVis ? 0.8 : 0));
+	ctx.save();
+	ctx.globalCompositeOperation = "lighter";
+	for (const line of approachLines) {
+		// One run takes 0.35 s of each 0.5 s cycle; each light glows for a moment as it passes.
+		const k = (((nowMs / 500 + line.phase) % 1) / 0.7);
+		if (k > 1) continue;
+		const pos = k * (line.pts.length - 1);
+		for (let i = Math.max(0, Math.floor(pos) - 2); i <= Math.min(line.pts.length - 1, Math.ceil(pos)); i++) {
+			const a = Math.max(0, 1 - Math.abs(pos - i) / 1.6) * strength;
+			if (a <= 0.02) continue;
+			const [sx, sy] = toScreen(line.pts[i].at[0], line.pts[i].at[1]);
+			if (sx < -40 || sy < -40 || sx > W + 40 || sy > H + 40) continue;
+			const rr = r * 4.5;
+			const grd = ctx.createRadialGradient(sx, sy, 0, sx, sy, rr);
+			grd.addColorStop(0, `rgba(255,255,255,${a})`);
+			grd.addColorStop(0.18, `rgba(220,235,255,${a * 0.85})`);
+			grd.addColorStop(1, "rgba(160,190,255,0)");
+			ctx.fillStyle = grd;
+			ctx.fillRect(sx - rr, sy - rr, rr * 2, rr * 2);
+		}
+	}
+	ctx.restore();
+}
+
 /** While the camera moves, slide the last base drawing with CSS instead of redrawing it. */
 function placeBase() {
 	if (!baseCam) return;
@@ -1415,6 +1479,7 @@ function placeBase() {
 
 const tracks = new Map(); // hex → { samples: [], info }
 let clockOffset = 0; // server time - local time
+let lastPollOk = 0;
 let lastSampleT = 0; // newest position time received; the next poll asks only for newer ones
 let liveSource = "";
 
@@ -1487,6 +1552,7 @@ async function poll() {
 			const last = t.samples[t.samples.length - 1];
 			if (!seen.has(hex) && (!last || shown - last.t > 60_000)) tracks.delete(hex);
 		}
+		lastPollOk = Date.now();
 		renderList();
 		renderTicker();
 	} catch (err) {
@@ -1514,6 +1580,24 @@ function replayTime() {
 	playAt = p;
 	return playT;
 }
+/**
+ * An aircraft as it was at the moment the map shows, for lists, counts and the ticker, so they
+ * say what you can see rather than what is happening two minutes later. Null if the replay has
+ * not reached it yet (or it has gone).
+ */
+let shownT = null;
+function shownInfo(tr) {
+	const p = tr.info;
+	const T = shownT ?? replayTime();
+	const st = tr.shown ?? stateAt(tr, T);
+	if (!st) return null;
+	let phase = p.phase;
+	if (st.gnd) phase = "ground";
+	else if (phase === "ground") phase = p.route?.from?.icao === "VECC" ? "dep" : "arr"; // airborne at that moment
+	const parkedAt = tr.parked && p.parkedAt && p.parkedAt <= T + 30_000 && st.spd < 1 ? p.parkedAt : undefined;
+	return { ...p, pos: [st.x, st.y], alt: st.alt, ground: !!st.gnd, speed: st.spd, track: st.trk, phase, parkedAt };
+}
+
 const delayLabel = () => {
 	const d = Math.round((delayMs ?? MIN_DELAY_MS) / 1000);
 	return d >= 90 ? `${Math.round(d / 60)} min` : `${d}s`;
@@ -2019,6 +2103,7 @@ function frame() {
 
 	// Following a selected aircraft moves the camera smoothly.
 	const T = replayTime();
+	shownT = T;
 	if (follow) {
 		const tr = tracks.get(follow);
 		const st = tr && (tr.shown ?? stateAt(tr, T));
@@ -2064,6 +2149,7 @@ function frame() {
 		if (!isVehicle(o.tr.info)) drawGlidePath(o);
 	}
 	drawPuffs(T);
+	drawApproachFlash(nowMs);
 	drawTaxiRoute(T);
 	drawn = [];
 	for (const o of list) {
@@ -2436,9 +2522,22 @@ function renderWeather() {
 		.join(", ");
 	const wind = m.windKt ? `${m.windDir === "VRB" ? "variable" : `${String(m.windDir).padStart(3, "0")}°`} ${m.windKt} kt${m.gustKt ? ` G${m.gustKt}` : ""}` : "calm";
 	const rwy = weather.runway ? ` · RWY ${weather.runway} (est.)` : "";
-	el.textContent = `${Math.round(m.tempC)}°C${words ? ` · ${words}` : ""} · VIS ${visKm} · WIND ${wind}${rwy}`;
+	el.textContent = REAL
+		? weatherSentence(m, words)
+		: `${Math.round(m.tempC)}°C${words ? ` · ${words}` : ""} · VIS ${visKm} · WIND ${wind}${rwy}`;
 	el.title = m.raw;
 	$("#metar-full").textContent = m.raw;
+}
+/** "24°, mist, light wind from the north-west." */
+function weatherSentence(m, words) {
+	const POINTS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+	let wind = "calm";
+	if (m.windKt) {
+		const strength = m.windKt < 8 ? "light" : m.windKt < 16 ? "moderate" : m.windKt < 25 ? "strong" : "very strong";
+		const from = m.windDir === "VRB" ? "variable" : `from the ${POINTS[Math.round(Number(m.windDir) / 45) % 8]}`;
+		wind = `${strength} wind ${from}${m.gustKt ? `, gusting ${m.gustKt} kt` : ""}`;
+	}
+	return `${Math.round(m.tempC)}°, ${(words || "clear").toLowerCase()}, ${wind}.`;
 }
 function hazeVisKm(v) {
 	if (typeof v === "string" && v.includes("+")) return "10+ km";
@@ -2525,8 +2624,8 @@ let tickerKey = "";
 function renderTicker() {
 	const items = [];
 	for (const [, tr] of tracks) {
-		const p = tr.info;
-		if (isVehicle(p) || tr.parked) continue;
+		const p = shownInfo(tr);
+		if (!p || isVehicle(p) || p.parkedAt) continue;
 		const d = Math.hypot(p.pos[0], p.pos[1]);
 		if (p.phase === "arr" && !p.ground) {
 			const eta = p.speed > 60 ? d / (p.speed * KT) / 60 : null;
@@ -2647,6 +2746,8 @@ for (const b of document.querySelectorAll("#bar nav button")) {
 	b.addEventListener("click", () => (openPage === b.dataset.page ? closeDrawer() : openDrawer(b.dataset.page)));
 }
 $("#drawer-close").addEventListener("click", closeDrawer);
+// Realistic style: one panel. Pages open inside it, under the buttons, instead of a side drawer.
+if (REAL) $("#bar").append($("#drawer"));
 
 let hintGone = false;
 function hideHint() {
@@ -2663,12 +2764,14 @@ function escapeHtml(s = "") {
 function renderList() {
 	const groups = { arr: [], dep: [], ground: [], over: [], veh: [] };
 	for (const [, tr] of tracks) {
-		const p = tr.info;
+		const p = shownInfo(tr);
+		if (!p) continue; // not reached yet in the replay
 		if (isVehicle(p)) groups.veh.push(p);
 		else groups[p.phase === "ground" || p.ground ? "ground" : p.phase ?? "over"].push(p);
 	}
 	const total = groups.arr.length + groups.dep.length + groups.ground.length;
 	$("#count").textContent = total ? String(total) : "";
+	renderSummary(groups);
 	if (openPage !== "flights") return;
 	const dist = (p) => Math.hypot(p.pos[0], p.pos[1]);
 	const row = (p) => {
@@ -2684,8 +2787,25 @@ function renderList() {
 		sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("On the ground", groups.ground) + sec("Overhead", groups.over.slice(0, 12)) + sec("Airside vehicles", groups.veh);
 	const el = $("#page-flights");
 	el.innerHTML = html || `<p class="empty">NO TRAFFIC IN RANGE · Kolkata is quiet. Check back in a minute.</p>`;
-	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, replayed ${delayLabel()} behind live so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
+	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, shown ${delayLabel()} behind real life so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
 	for (const r of el.querySelectorAll(".row")) r.addEventListener("click", () => select(r.dataset.hex, true));
+}
+
+/** One plain sentence about the airport right now, and the live count. */
+function renderSummary(groups) {
+	const parked = groups.ground.filter((p) => p.parkedAt || p.speed <= 3).length;
+	const moving = groups.arr.length + groups.dep.length + groups.ground.length - parked;
+	const rwy = weather?.runway;
+	const parts = [];
+	if (rwy) parts.push(`Runway ${rwy} in use`);
+	parts.push(`${moving} aircraft moving, ${parked} parked`);
+	const text = `${parts.join(" · ")}.`;
+	const el = $("#summary");
+	if (el.textContent !== text) el.textContent = text;
+	const pill = $("#live-pill");
+	const ok = Date.now() - lastPollOk < 30_000;
+	const pillHtml = `<i class="${ok ? "on" : ""}"></i>${ok ? "Live" : "Reconnecting"} · ${moving + parked}`;
+	if (pill.innerHTML !== pillHtml) pill.innerHTML = pillHtml;
 }
 
 function select(hex, fly = false) {
@@ -2695,6 +2815,29 @@ function select(hex, fly = false) {
 	renderList();
 }
 
+let cardDetailsOpen = false;
+
+/* Aircraft photos from Planespotters.net (via /api/photo), with the photographer's credit. */
+const photos = new Map(); // reg or hex → photo, null (none), or "loading"
+function photoHtml(p) {
+	if (isVehicle(p)) return "";
+	const id = p.reg ? `reg=${encodeURIComponent(p.reg)}` : `hex=${p.hex}`;
+	const ph = photos.get(id);
+	if (ph === undefined) {
+		photos.set(id, "loading");
+		fetch(`/api/photo?${id}`)
+			.then((r) => (r.ok ? r.json() : {}))
+			.catch(() => ({}))
+			.then((j) => {
+				photos.set(id, j.thumb ? j : null);
+				$("#card").dataset.key = ""; // draw the card again, now with the photo
+			});
+	}
+	if (ph === "loading") return `<div class="photo loading" aria-hidden="true"></div>`;
+	if (!ph) return "";
+	const ratio = ph.w && ph.h ? ` style="aspect-ratio:${ph.w}/${ph.h}"` : "";
+	return `<figure class="photo"><a href="${escapeHtml(ph.link)}" target="_blank" rel="noopener"${ratio}><img src="${escapeHtml(ph.thumb)}" alt="${escapeHtml(p.reg || "This aircraft")}" loading="lazy" referrerpolicy="no-referrer" /></a><figcaption>Photo © ${escapeHtml(ph.by || "unknown")} · <a href="${escapeHtml(ph.link)}" target="_blank" rel="noopener">Planespotters.net</a></figcaption></figure>`;
+}
 function updateCard(T) {
 	const tr = tracks.get(selected);
 	if (!tr) {
@@ -2702,7 +2845,7 @@ function updateCard(T) {
 		selected = null;
 		return;
 	}
-	const p = tr.info;
+	const p = shownInfo(tr) ?? tr.info; // as at the moment on the map
 	const st = tr.shown ?? stateAt(tr, T);
 	const [tail] = livery(p);
 	const r = p.route;
@@ -2710,7 +2853,7 @@ function updateCard(T) {
 	const card = $("#card");
 	const last = tr.samples[tr.samples.length - 1];
 	const age = last ? Math.max(0, Math.round((T - Math.min(T, last.t)) / 1000)) : null;
-	const key = JSON.stringify([p.hex, p.flight, r, p.gate, p.reg, status, Math.round((st?.alt ?? 0) / 100), Math.round(st?.spd ?? 0)]);
+	const key = JSON.stringify([p.hex, p.flight, r, p.gate, p.reg, status, Math.round((st?.alt ?? 0) / 100), Math.round(st?.spd ?? 0), follow === p.hex]);
 	if (card.dataset.key !== key) {
 		card.dataset.key = key;
 		const stub = [
@@ -2736,10 +2879,25 @@ function updateCard(T) {
 			<div class="top"><b>${escapeHtml(flightName(p))}</b>${escapeHtml(p.airline?.name || "")}${p.callsign && p.callsign !== flightName(p) ? ` · ${escapeHtml(p.callsign)}` : ""}</div>
 			<div class="legs">${leg(r?.from)}<div class="plane">→</div>${leg(r?.to, "to")}</div>
 			<div class="status"><span>Status</span><p>${escapeHtml(status)}</p><small class="age"></small></div>
-			<dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
-			<div class="src">${p.flight ? "Route and gate from a live schedule." : r ? "Route from published schedules; may differ today." : "No route on file for this callsign."}</div>
+			${photoHtml(p)}
+			<button class="follow${follow === p.hex ? " on" : ""}" type="button" aria-pressed="${follow === p.hex}">${follow === p.hex ? "Following" : "Follow"}</button>
+			<details class="more"${cardDetailsOpen ? " open" : ""}>
+				<summary>Details</summary>
+				<dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
+				<div class="src">${p.flight ? "Route and gate from a live schedule." : r ? "Route from published schedules; may differ today." : "No route on file for this callsign."}</div>
+			</details>
 		</div>
 		<div class="stub">${stub.map(([k, v]) => `<div><span>${k}</span>${escapeHtml(v)}</div>`).join("")}</div>`;
+		card.querySelector(".more").addEventListener("toggle", (e) => (cardDetailsOpen = e.target.open));
+		card.querySelector(".follow").addEventListener("click", () => {
+			follow = follow === p.hex ? null : p.hex;
+			if (follow) {
+				// Zoom in close enough to see it taxi, then track it.
+				const L = dims(p)[0] || 40;
+				const zT = Math.min(Z_MAX, Math.max(cam.z, 120 / L));
+				if (zT > cam.z * 1.05) zoomSmooth(W / 2, H / 2, zT / cam.z);
+			}
+		});
 		card.querySelector(".close").addEventListener("click", () => {
 			selected = null;
 			follow = null;
@@ -2748,8 +2906,7 @@ function updateCard(T) {
 		});
 	}
 	const ageEl = card.querySelector(".age");
-	const behind = `shown ${delayLabel()} behind live`;
-	const ageText = age == null ? "" : age > 20 ? `Last heard ${age}s earlier · ${behind}` : `Replaying · ${behind}`;
+	const ageText = age == null ? "" : `${delayLabel()} behind real life`;
 	if (ageEl && ageEl.textContent !== ageText) ageEl.textContent = ageText;
 }
 const WAKE = { A1: "light", A2: "small", A3: "medium", A4: "high-vortex", A5: "heavy", A7: "helicopter" };
