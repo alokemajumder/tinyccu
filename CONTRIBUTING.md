@@ -21,6 +21,12 @@ There is no front-end build step: edit `public/app.js`, `public/style.css` or `p
 
 Useful while working: `?hour=21` previews night, `?wx=fog` previews fog, `?style=retro` switches style.
 
+### Things worth knowing
+
+- **The replay.** The map shows traffic two minutes behind real life (`REPLAY_MS` in `public/app.js`). The Worker keeps three minutes of positions per aircraft (`HISTORY_MS` in `src/worker.ts`). When you start `npm run dev` there is no history yet, so the page starts a few seconds behind and eases back to two minutes over about ten minutes. That is expected.
+- **Show the replayed moment, not the latest data.** Anything that describes an aircraft (lists, counts, the card, the ticker) should use `shownInfo(track)`, not `track.info`, so it matches what the map shows.
+- **Two styles.** The realistic style is the default; the retro style lives in `public/retro.css` and loads with `?style=retro`. Check both when you change the interface.
+
 ## Before you open a pull request
 
 ```bash
@@ -40,6 +46,8 @@ Tiny CCU combines data with different licences (see [DATA-LICENSES.md](DATA-LICE
 - Check that its terms allow use in a public, non-commercial project, and note them in `DATA-LICENSES.md`.
 - Credit it on the site's Sources page (`public/index.html`).
 - Keep API keys in Worker secrets, never in code, and respect the provider's rate limits: add it to `SOURCES` in `src/worker.ts` with a sensible `minIntervalMs`.
+- Cache what you can at the edge, as `/api/photo` does, so each visitor does not cause a request to the provider.
+- Aircraft photos come from Planespotters.net and must always show the photographer's name and link to the photo page.
 
 Please do not copy code from projects under incompatible licences (for example GPL code into this MIT codebase). Ideas and public data sources are fine; code is not.
 
