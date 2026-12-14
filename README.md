@@ -112,7 +112,7 @@ Contributions are welcome, from fixing a taxiway name to new features. See [CONT
 
 ## Support
 
-Tiny CCU is free and has no ads. The only running costs are data APIs. If you would like to help with them, see the **Contribute** section on the site.
+Tiny CCU is free and has no ads. The only running costs are data APIs. If you would like to help with them, see the **Contribute** section on the site. Every donor is thanked by name on the site (or as Anonymous, if you prefer); maintainers add names to `donors` in `public/config.js`.
 
 ## Licence and credits
 

@@ -2719,6 +2719,7 @@ function renderContribute() {
 	const cfg = window.TINYCCU ?? {};
 	const btn = (href, label) => `<a class="btn" href="${escapeHtml(href)}" target="_blank" rel="noopener">${escapeHtml(label)}</a>`;
 	const donate = (cfg.donate ?? []).filter((d) => d.url).map((d) => btn(d.url, d.label)).join("");
+	const donors = (cfg.donors ?? []).map((d) => String(d).trim()).filter(Boolean);
 	const upi = cfg.upi ? `<div class="upi"><span>UPI</span><code>${escapeHtml(cfg.upi)}</code><button class="btn ghost" id="copy-upi">Copy</button></div>` : "";
 	$("#page-contribute").innerHTML = `
 		<p class="lede">Tiny CCU is a non-commercial, open-source hobby project: no ads, no tracking, nothing for sale. Code, data fixes and a little money for the APIs all help.</p>
@@ -2731,7 +2732,10 @@ function renderContribute() {
 		${cfg.github ? `<div class="btns">${btn(cfg.github, "View the code on GitHub")}${btn(`${cfg.github.replace(/\/$/, "")}/issues`, "Report a problem")}</div>` : ""}
 		<h3><span>Chip in for API costs</span></h3>
 		<p class="lede">Positions are free, but live schedules (gates, belts, delays) and routes come from paid APIs. Donations go only to those bills, never to profit.</p>
-		${donate || upi ? `<div class="btns">${donate}</div>${upi}` : `<p class="empty">Donation links are coming soon.</p>`}`;
+		<p class="lede">Every donor is thanked by name here on the site. If you would rather not be named, just say so and you will be listed as Anonymous.</p>
+		${donate || upi ? `<div class="btns">${donate}</div>${upi}` : `<p class="empty">Donation links are coming soon.</p>`}
+		<h3><span>Thank you</span>${donors.length ? `<span>${donors.length}</span>` : ""}</h3>
+		${donors.length ? `<ul class="donors">${donors.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>` : `<p class="empty">Be the first name here.</p>`}`;
 	$("#copy-upi")?.addEventListener("click", (e) => {
 		navigator.clipboard?.writeText(cfg.upi);
 		e.target.textContent = "Copied";

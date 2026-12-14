@@ -597,6 +597,9 @@ dd {
 	border-color: var(--amber-dim);
 	color: var(--amber);
 }
+#bar nav button.give[aria-pressed="true"] {
+	color: var(--board); /* open: dark text on the amber button */
+}
 .btns {
 	display: flex;
 	flex-wrap: wrap;
@@ -1396,4 +1399,21 @@ html:not(.retro) #live-pill:empty {
 }
 #card .photo figcaption a {
 	color: inherit;
+}
+
+/* Donors, thanked on the Contribute page. */
+.donors {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 6px 0 12px;
+	padding: 0;
+	list-style: none;
+}
+.donors li {
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: 12.5px;
+	background: rgba(255, 255, 255, 0.08);
+	border: 1px solid rgba(255, 255, 255, 0.1);
 }
