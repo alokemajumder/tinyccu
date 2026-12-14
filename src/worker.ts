@@ -246,10 +246,11 @@ const SOURCES: Source[] = [
 		parse: readsb,
 	},
 	{
-		// Keyless access works but is rate-limited dynamically; a free key (1,000 req/day) is steadier.
-		// Without a key ask every 6 s; with one, every 90 s keeps inside its daily quota.
+		// Keyless: 500 requests a day per IP (a fixed 24 h bucket; over it, 429 with Retry-After).
+		// A free key gives 1,000 a day. Every 3 min without a key and 90 s with one stays inside
+		// those even with viewers all day; the other feeds fill the gaps in between.
 		name: "adsb.lol",
-		minIntervalMs: 6000,
+		minIntervalMs: 180_000,
 		enabled: () => true,
 		request: async (env) =>
 			new Request(`https://api.adsb.lol/v2/point/${ARP.lat}/${ARP.lon}/${RADIUS_NM}`, {
@@ -315,6 +316,7 @@ export default {
 			return Response.redirect(url.toString(), 301);
 		}
 		if (url.pathname === "/api/photo") return photo(url, ctx);
+		if (url.pathname === "/api/recorded") return recorded(url, env);
 		if (url.pathname.startsWith("/api/")) {
 			const stub = env.RADAR.get(env.RADAR.idFromName("VECC"));
 			return stub.fetch(req);
@@ -322,6 +324,80 @@ export default {
 		return env.ASSETS.fetch(req);
 	},
 } satisfies ExportedHandler<Env>;
+
+/* ----------------------------------------------------------------------------------------------
+ * Recorded traffic: a busy stretch of a real day at CCU from adsb.lol's open archive (ODbL 1.0),
+ * built by scripts/build_replay.py. Pages play it when CCU is quiet or the live feeds are down,
+ * always labelled as recorded. It loops on a clock shared by everyone, and is answered in the
+ * same shape as /api/live with times moved to now, so the page treats it like live traffic.
+ * -------------------------------------------------------------------------------------------- */
+
+type RecPoint = { t: number; x: number; y: number; lat: number; lon: number; alt: number | "ground" | null; gs: number | null; trk: number | null; vr: number | null; flight?: string };
+type RecAircraft = { hex: string; r?: string; t?: string; desc?: string; category?: string; squawk?: string; p: RecPoint[] };
+let recording: Promise<{ start: number; duration: number; label: string; aircraft: RecAircraft[] } | null> | null = null;
+
+function loadRecording(env: Env) {
+	recording ??= env.ASSETS.fetch("https://assets.local/data/replay.json")
+		.then((r) => (r.ok ? r.json<any>() : null))
+		.then((d) => {
+			if (!d) return null;
+			const aircraft: RecAircraft[] = Object.entries<any>(d.aircraft).map(([hex, a]) => {
+				let flight: string | undefined;
+				const p = (a.p as any[]).map((q) => {
+					if (q.length > 7) flight = q[7] ?? undefined;
+					const [x, y] = local(q[1], q[2]);
+					return { t: q[0] * 1000, x, y, lat: q[1], lon: q[2], alt: q[3], gs: q[4], trk: q[5], vr: q[6], flight };
+				});
+				return { hex, r: a.r, t: a.t, desc: a.desc, category: a.category, squawk: a.squawk, p };
+			});
+			return { start: d.start, duration: d.duration, label: d.label, aircraft };
+		})
+		.catch(() => ((recording = null), null));
+	return recording;
+}
+
+async function recorded(url: URL, env: Env): Promise<Response> {
+	const rec = await loadRecording(env);
+	if (!rec) return json({ error: "no recording" }, 60, 404);
+	const now = Date.now();
+	const since = Number(url.searchParams.get("since")) || 0;
+	const D = rec.duration;
+	const loop = Math.floor(now / D);
+	const into = now - loop * D; // how far into the recording "now" is
+	// Shown time = recorded offset + loopStart. Include the end of the previous loop for the replay buffer.
+	const trails: Record<string, { s: number[][]; info?: Plane }> = {};
+	const aircraft: Plane[] = [];
+	const from = now - HISTORY_MS;
+	for (const a of rec.aircraft) {
+		const s: number[][] = [];
+		let latest: { p: RecPoint; at: number } | null = null;
+		for (const base of [(loop - 1) * D, loop * D]) {
+			for (const p of a.p) {
+				const at = base + p.t;
+				if (at > now) break;
+				if (at < from) continue;
+				if (!latest || at > latest.at) latest = { p, at };
+				if (at > since) s.push([Math.round(at), Math.round(p.x), Math.round(p.y), p.alt === "ground" ? 0 : Math.max(0, p.alt ?? 0), Math.round(p.trk ?? 0), Math.round(p.gs ?? 0), p.alt === "ground" ? 1 : 0]);
+			}
+		}
+		if (!latest) continue;
+		const { p, at } = latest;
+		const plane = fromReadsb(
+			{ hex: a.hex, flight: p.flight, r: a.r, t: a.t, desc: a.desc, category: a.category, squawk: a.squawk, lat: p.lat, lon: p.lon, alt_baro: p.alt, gs: p.gs, track: p.trk, baro_rate: p.vr, seen_pos: 0 },
+			now,
+		);
+		if (!plane) continue;
+		plane.seenAt = Math.round(at);
+		enrich(plane);
+		if (now - at < 60_000) aircraft.push(plane);
+		if (s.length) trails[a.hex] = now - at < 60_000 ? { s } : { s, info: plane };
+	}
+	const shift = loop * D - rec.start; // shown time minus recorded time
+	return json(
+		{ now, oldest: Math.max(from, loop * D - (into < HISTORY_MS ? D : 0)), aircraft, trails, parked: [], source: "recorded", recorded: { label: rec.label, shift, start: rec.start, duration: D } },
+		1,
+	);
+}
 
 type Health = { last: number; until: number; ok: number; fail: number; status: number; error?: string };
 

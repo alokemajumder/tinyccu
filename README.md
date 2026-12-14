@@ -69,7 +69,7 @@ npm run types   # generate Cloudflare type definitions
 npm run dev     # http://localhost:8787
 ```
 
-Live data works out of the box: adsb.lol needs no key. Handy URL parameters while developing:
+Live data works out of the box: adsb.lol answers without a key (500 requests a day, so it is asked every 3 minutes; a free key raises that to 1,000 a day and every 90 seconds). Handy URL parameters while developing:
 
 | Parameter | Effect |
 |---|---|
@@ -85,7 +85,7 @@ Every key is optional; without them the site runs on keyless sources. Set them a
 
 | Secret | Source | What it adds |
 |---|---|---|
-| `ADSBLOL_KEY` | [adsb.lol](https://adsb.lol) | Steadier access to the main position feed |
+| `ADSBLOL_KEY` | [adsb.lol](https://www.adsb.lol/request) (free) | 1,000 requests a day instead of 500, so adsb.lol is asked every 90 s instead of every 3 min |
 | `FLYITALY_KEY` | [FlyItalyADSB](https://flyitalyadsb.com/data/api/) | A second position feed (free key) |
 | `AIRPLANES_LIVE_KEY` | [airplanes.live](https://airplanes.live) | Another position feed |
 | `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` | [OpenSky Network](https://opensky-network.org) | Backup position feed |

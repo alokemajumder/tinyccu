@@ -153,7 +153,7 @@ function sunAzimuth(ms, lat, lon) {
 }
 
 function skyTime() {
-	if (HOUR == null) return Date.now();
+	if (HOUR == null) return mode === "recorded" && recordedMeta ? recordedNow() : Date.now();
 	// ?hour=H previews that IST hour today (IST = UTC+5:30).
 	const d = new Date();
 	return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0) + (HOUR - 5.5) * 3600_000;
@@ -1483,11 +1483,109 @@ let lastPollOk = 0;
 let lastSampleT = 0; // newest position time received; the next poll asks only for newer ones
 let liveSource = "";
 
+/*
+ * Recorded traffic. When CCU is quiet for a while, or the live feeds are down, the page plays a
+ * busy stretch of a real day from adsb.lol's open archive instead, always under a "Recorded"
+ * banner, and goes back to live as soon as there is something to see. ?recorded=1 forces it.
+ */
+const FORCE_RECORDED = QS.get("recorded") === "1";
+// Off until there is a recording with CCU's ground traffic in it (adsb.lol's archive loses
+// arrivals about 9 km out, below ~1,250 ft, and never sees the ground at CCU).
+const AUTO_RECORDED = false;
+let mode = FORCE_RECORDED ? "recorded" : "live";
+let recordedWhy = FORCE_RECORDED ? "asked" : ""; // asked | quiet | down
+let recordedMeta = null; // { label, shift, start, duration }
+let quietSince = null;
+let failSince = null;
+let stayLiveUntil = 0; // "Back to live" pressed: no automatic switch for a while
+const QUIET_MS = 5 * 60_000;
+const DOWN_MS = 90_000;
+
+/** Something to watch: moving on the ground, or low and near enough to be landing or leaving. */
+function activeCount(aircraft) {
+	return aircraft.filter((p) => (p.ground ? p.speed > 3 : p.alt < 10000 && Math.hypot(p.pos[0], p.pos[1]) < 40000)).length;
+}
+function setMode(next, why = "") {
+	if (next === mode && why === recordedWhy) return;
+	mode = next;
+	recordedWhy = next === "recorded" ? why : "";
+	if (next === "live") recordedMeta = null;
+	tracks.clear();
+	lastSampleT = 0;
+	delayMs = null;
+	playT = null;
+	quietSince = failSince = null;
+	tickerKey = "";
+	renderRecorded();
+}
+/** The recorded moment the map is showing, as ms since epoch. */
+function recordedNow() {
+	if (!recordedMeta) return null;
+	return (playT ?? Date.now() + clockOffset) - recordedMeta.shift;
+}
+function recordedClock() {
+	const t = recordedNow();
+	if (t == null) return "";
+	return new Date(t).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).replace(",", " ·") + " IST";
+}
+function renderRecorded() {
+	const el = $("#recorded");
+	if (!el) return;
+	el.hidden = mode !== "recorded";
+	if (el.hidden) return;
+	const why = recordedWhy === "quiet" ? "CCU is quiet right now." : recordedWhy === "down" ? "The live feeds are down right now." : "";
+	const html = `<b>Recorded</b><span class="when">${escapeHtml(recordedClock() || "loading…")}</span>${why ? `<span class="why">${why}</span>` : ""}<button type="button" id="back-live">Back to live</button>`;
+	if (el.dataset.html !== html) {
+		el.dataset.html = html;
+		el.innerHTML = html;
+		el.querySelector("#back-live").addEventListener("click", () => {
+			stayLiveUntil = Date.now() + 30 * 60_000;
+			if (FORCE_RECORDED) {
+				const u = new URL(location.href);
+				u.searchParams.delete("recorded");
+				history.replaceState(null, "", u);
+			}
+			setMode("live");
+		});
+	}
+}
+/** While recorded: look in on live now and then, and go back when there is something to see. */
+let lastLiveCheck = 0;
+async function checkLive() {
+	if (mode !== "recorded" || recordedWhy === "asked" || Date.now() - lastLiveCheck < 60_000) return;
+	lastLiveCheck = Date.now();
+	try {
+		const res = await fetch("/api/live", { cache: "no-store" });
+		if (!res.ok) return;
+		const j = await res.json();
+		if (j.source !== "none" && j.aircraft.length && (recordedWhy === "down" || activeCount(j.aircraft) > 0)) setMode("live");
+	} catch {}
+}
+
 async function poll() {
 	try {
-		const res = await fetch(`/api/live${lastSampleT ? `?since=${lastSampleT}` : ""}`, { cache: "no-store" });
+		const asked = mode;
+		const res = await fetch(`/api/${mode}${lastSampleT ? `?since=${lastSampleT}` : ""}`, { cache: "no-store" });
+		if (!res.ok && mode === "recorded") {
+			// No recording to play: stay on live, and do not try again for a while.
+			stayLiveUntil = Date.now() + 60 * 60_000;
+			setMode("live");
+			throw new Error(`recorded ${res.status}`);
+		}
 		if (!res.ok) throw new Error(res.status);
 		const j = await res.json();
+		if (asked !== mode) throw new Error("mode changed");
+		if (mode === "live") {
+			const t = Date.now();
+			failSince = j.source === "none" ? (failSince ?? t) : null;
+			quietSince = activeCount(j.aircraft) === 0 ? (quietSince ?? t) : null;
+			if (AUTO_RECORDED && t > stayLiveUntil && failSince && t - failSince > DOWN_MS) return setMode("recorded", "down"), setTimeout(poll, 0);
+			if (AUTO_RECORDED && t > stayLiveUntil && quietSince && t - quietSince > QUIET_MS) return setMode("recorded", "quiet"), setTimeout(poll, 0);
+		} else {
+			recordedMeta = j.recorded ?? null;
+			renderRecorded();
+			checkLive();
+		}
 		clockOffset = j.now - Date.now();
 		if (delayMs == null) {
 			// First answer: replay as far back as the server's history allows, up to REPLAY_MS.
@@ -1495,7 +1593,8 @@ async function poll() {
 			delayMs = Math.min(REPLAY_MS, Math.max(MIN_DELAY_MS, span - 4000));
 		}
 		liveSource = j.source;
-		$("#live-source").textContent = `Right now aircraft are coming from ${j.source}.`;
+		$("#live-source").textContent =
+			mode === "recorded" ? "Right now you are watching recorded traffic from adsb.lol's open archive." : `Right now aircraft are coming from ${j.source}.`;
 		const seen = new Set();
 		const now = Date.now() + clockOffset;
 		const trackFor = (p) => {
@@ -1514,12 +1613,14 @@ async function poll() {
 			t.samples.push({ t: x[0], x: x[1], y: x[2], alt: x[3], trk: x[4], spd: x[5], gnd: !!x[6] });
 		};
 		for (const p of j.aircraft) {
+			if (isFixed(p)) continue;
 			seen.add(p.hex);
 			trackFor(p).info = p;
-			noteCollection(p);
+			if (mode === "live") noteCollection(p);
 		}
 		for (const [hex, tr] of Object.entries(j.trails ?? {})) {
 			seen.add(hex);
+			if (tr.info && isFixed(tr.info)) continue;
 			const t = tracks.get(hex) ?? (tr.info ? trackFor(tr.info) : null);
 			if (!t) continue;
 			if (tr.info && !t.info) t.info = tr.info;
@@ -1536,6 +1637,7 @@ async function poll() {
 		// Parked aircraft (transponder off at the bay): held at the bay. A plane that was just
 		// taxiing keeps its track, so the replay still shows it rolling in before it stops.
 		for (const p of j.parked ?? []) {
+			if (isFixed(p)) continue;
 			seen.add(p.hex);
 			const t = trackFor(p);
 			t.info = { ...p, ground: true, phase: "ground" };
@@ -1557,6 +1659,10 @@ async function poll() {
 		renderTicker();
 	} catch (err) {
 		console.warn("live poll failed", err);
+		if (mode === "live") {
+			failSince ??= Date.now();
+			if (AUTO_RECORDED && Date.now() > stayLiveUntil && Date.now() - failSince > DOWN_MS) setMode("recorded", "down");
+		}
 	}
 	setTimeout(poll, POLL_MS);
 }
@@ -1750,26 +1856,114 @@ const TYPES = {
 };
 const BY_CATEGORY = { A1: [11, 13, 1, 1], A2: [20, 20, 2], A3: [38, 35, 2], A4: [47, 38, 2], A5: [66, 62, 2], A7: [13, 12, 0] };
 
-// Tail colour, accent. Airline ICAO.
+/*
+ * Liveries as seen from above, by airline ICAO. Only what shows from overhead: the top of the
+ * fuselage (crown), the fin seen edge-on along the tail (tail), engine cowlings (eng), winglets
+ * or wingtips (tips) and the tailplane (stab). Wings are painted grey on nearly every airliner.
+ * The fin colour is also the airline's swatch in the lists. Keep entries to the current livery.
+ */
+const WHITE = "#ffffff";
+const GREY = "#cfd4da";
 const LIVERY = {
-	IGO: ["#1f2a77", "#3346b8"], AIC: ["#b4122d", "#c9a227"], AXB: ["#e4572e", "#0f9c94"], AKJ: ["#f26b1d", "#7a2e8e"],
-	SEJ: ["#d71920", "#ffcc00"], LLR: ["#e31e24", "#1b5fa8"], FLG: ["#1d4f91", "#f6a21a"], SDG: ["#1b3a6b", "#d4a017"],
-	UAE: ["#d71921", "#c0a062"], QTR: ["#5c0632", "#8a8d8f"], SIA: ["#1d3c78", "#f0ab00"], THA: ["#5a2d82", "#d4a017"],
-	BBC: ["#00703c", "#d71920"], UBG: ["#1d5aa8", "#e3262e"], DRK: ["#f39200", "#d7261e"], BTN: ["#003a70", "#f7a823"],
-	CPA: ["#006564", "#8a8d8f"], MAS: ["#003a78", "#d71920"], ETD: ["#b3925a", "#5c4a2e"], FDB: ["#1b2a4a", "#f15a22"],
-	AXM: ["#e00000", "#ffffff"], TLM: ["#e1251b", "#ffffff"], MMA: ["#0a3a7a", "#c8102e"], CES: ["#002e6d", "#c8102e"],
-	BDA: ["#5c2d91", "#f2a900"], ADY: ["#e31b23", "#8a8d8f"], DLH: ["#05164d", "#f9ba00"], MXD: ["#d71920", "#4b2c86"],
-	AIQ: ["#e00000", "#ffffff"], TVJ: ["#e31b23", "#ffd200"], CKS: ["#1d3c78", "#e31b23"], HFM: ["#1b2a4a", "#8a8d8f"],
-	BHA: ["#0d4c92", "#f7a823"], MGL: ["#1f4e9c", "#c8102e"], GJT: ["#103b6b", "#e31b23"], QFA: ["#e0001b", "#fff"],
-	IFC: ["#6c7a5a", "#4a5340"], // Indian Air Force: grey-green
+	// India
+	IGO: { tail: "#1d2b82", eng: "#1d2b82", tips: "#1d2b82" }, // IndiGo: indigo tail, cowlings, sharklets
+	AIC: { tail: "#d1003c", eng: "#5a1f4b", tips: "#d1003c" }, // Air India 2023: red/aubergine, gold window on the fin
+	AXB: { tail: "#ff6b1a", eng: "#ff6b1a", tips: "#00a7a0" }, // Air India Express: tangerine, turquoise accents
+	IAD: { tail: "#ff6b1a", eng: "#ff6b1a", tips: "#00a7a0" }, // (ex-AirAsia India, now Air India Express)
+	AKJ: { tail: "#ff6d38", eng: "#ff6d38", tips: "#ff6d38" }, // Akasa: sunrise orange
+	SEJ: { tail: "#e2231a", eng: "#e2231a", tips: "#e2231a" }, // SpiceJet: red
+	LLR: { tail: "#e31e24", eng: GREY, tips: "#e31e24" }, // Alliance Air
+	SDG: { tail: "#1b3a6b", eng: "#1b3a6b", tips: "#d4a017" }, // Star Air
+	FLG: { tail: "#1d4f91", eng: GREY, tips: "#f6a21a" }, // Fly91 / regional
+	BDA: { tail: "#4b2c7f", eng: "#4b2c7f", tips: "#f2a900" }, // Blue Dart: purple and gold
+	IFC: { crown: "#8a938a", wing: "#7f877f", stab: "#7f877f", tail: "#6b746b", eng: "#6b746b", tips: "#6b746b" }, // Indian Air Force
+	// Neighbours
+	BBC: { tail: "#d7261e", eng: GREY, tips: "#00703c" }, // Biman: red fin, green accents
+	UBG: { tail: "#1b58a8", eng: "#1b58a8", tips: "#e3262e" }, // US-Bangla
+	NVQ: { tail: "#0b4ea2", eng: GREY, tips: "#f7a823" }, // Novoair
+	DRK: { tail: "#f39200", eng: "#f39200", tips: "#d7261e" }, // Drukair: saffron and orange
+	BTN: { tail: "#003a70", eng: "#003a70", tips: "#f7a823" }, // Bhutan Airlines
+	RNA: { tail: "#c8102e", eng: GREY, tips: "#1d3c78" }, // Nepal Airlines
+	ALK: { tail: "#1d3c78", eng: GREY, tips: "#c8102e" }, // SriLankan: blue peacock fin
+	MMA: { tail: "#0a3a7a", eng: GREY, tips: "#c8102e" }, // Myanmar Airways
+	// South-east and East Asia
+	THA: { tail: "#5a2d82", eng: "#5a2d82", tips: "#d4a017" }, // Thai: purple, magenta and gold orchid
+	TLM: { tail: "#e1251b", eng: GREY, tips: "#e1251b" }, // Thai Lion
+	TVJ: { tail: "#e31b23", eng: "#e31b23", tips: "#ffd200" }, // Thai Vietjet: red and yellow
+	VJC: { tail: "#e31b23", eng: "#e31b23", tips: "#ffd200" }, // Vietjet
+	AXM: { tail: "#e00000", eng: "#e00000", tips: "#e00000" }, // AirAsia: red
+	AIQ: { tail: "#e00000", eng: "#e00000", tips: "#e00000" }, // Thai AirAsia
+	MXD: { tail: "#d71920", eng: GREY, tips: "#4b2c86" }, // Batik Air Malaysia
+	MAS: { tail: "#c8102e", eng: GREY, tips: "#003a78" }, // Malaysia Airlines: red and navy kite
+	SIA: { tail: "#1d3c78", eng: GREY, tips: "#1d3c78" }, // Singapore: navy fin, gold bird
+	BKP: { tail: "#00a3e0", eng: GREY, tips: "#f2a900" }, // Bangkok Airways
+	HVN: { tail: "#00426e", eng: "#00426e", tips: "#c9a227" }, // Vietnam Airlines: blue, gold lotus
+	CPA: { tail: "#006564", eng: GREY, tips: "#006564" }, // Cathay Pacific: green brushwing
+	CES: { tail: "#c8102e", eng: WHITE, tips: "#002e6d" }, // China Eastern
+	CCA: { tail: "#c8102e", eng: GREY, tips: "#c8102e" }, // Air China: red phoenix on white
+	CSN: { tail: "#0070c0", eng: GREY, tips: "#0070c0" }, // China Southern: blue fin, red kapok
+	CAL: { tail: "#e88aa6", eng: GREY, tips: "#1d3c78" }, // China Airlines: plum blossom
+	MGL: { tail: "#1f4e9c", eng: GREY, tips: "#c8102e" }, // MIAT
+	// Middle East, Europe, Africa
+	UAE: { tail: "#d71921", eng: GREY, tips: "#d71921" }, // Emirates: flag fin, grey engines
+	QTR: { tail: "#5c0632", eng: GREY, tips: "#5c0632" }, // Qatar: burgundy oryx
+	ETD: { crown: "#f2ede4", tail: "#b3925a", eng: GREY, tips: "#b3925a" }, // Etihad: sand tones
+	FDB: { tail: "#f15a22", eng: "#1b2a4a", tips: "#1b2a4a" }, // flydubai: orange or blue fin, navy
+	ABY: { tail: "#e31b23", eng: GREY, tips: "#e31b23" }, // Air Arabia
+	GFA: { tail: "#c8a24a", eng: GREY, tips: "#c8102e" }, // Gulf Air: falcon fin
+	OMA: { tail: "#1a7a74", eng: GREY, tips: "#c9a227" }, // Oman Air
+	SVA: { crown: "#f4efe3", tail: "#1a6f5c", eng: GREY, tips: "#1a6f5c" }, // Saudia
+	KAC: { tail: "#0a5aa8", eng: GREY, tips: "#0a5aa8" }, // Kuwait Airways
+	THY: { tail: "#c8102e", eng: GREY, tips: "#c8102e" }, // Turkish
+	ETH: { tail: "#00843d", eng: GREY, tips: "#fcdd09" }, // Ethiopian: green, yellow, red
+	MSR: { tail: "#1b3f8b", eng: GREY, tips: "#1b3f8b" }, // EgyptAir: blue Horus fin
+	DLH: { tail: "#05164d", eng: "#05164d", tips: "#05164d" }, // Lufthansa: deep blue
+	KLM: { crown: "#00a1de", tail: "#00a1de", eng: GREY, tips: "#00a1de" }, // KLM: blue upper fuselage
+	BAW: { tail: "#1d3c78", eng: GREY, tips: "#c8102e" }, // British Airways: Chatham flag
+	AFR: { tail: "#002157", eng: GREY, tips: "#002157" }, // Air France
+	QFA: { tail: "#e0001b", eng: GREY, tips: "#e0001b" }, // Qantas
+	// Cargo
+	FDX: { tail: "#4d148c", eng: GREY, tips: "#ff6600" }, // FedEx: purple fin, orange accents
+	UPS: { tail: "#4a2c1a", eng: GREY, tips: "#ffb500" }, // UPS: brown and gold
+	DHK: { crown: "#ffcc00", wing: "#ffcc00", stab: "#ffcc00", tail: "#ffcc00", eng: "#ffcc00", tips: "#d40511" }, // DHL: all yellow
+	BCS: { crown: "#ffcc00", wing: "#ffcc00", stab: "#ffcc00", tail: "#ffcc00", eng: "#ffcc00", tips: "#d40511" }, // DHL (EAT Leipzig)
+	CKS: { tail: "#c8102e", eng: GREY, tips: "#1d3c78" }, // Kalitta
+	HFM: { tail: "#1b2a4a", eng: GREY, tips: "#8a8d8f" },
+	GJT: { tail: "#103b6b", eng: GREY, tips: "#e31b23" },
 };
-const DEFAULT_LIVERY = ["#8794a3", "#c2c9d1"];
+const DEFAULT_LIVERY = { tail: "#8794a3", eng: GREY, tips: "#8794a3" };
 
 function dims(p) {
 	return TYPES[p.type] ?? BY_CATEGORY[p.category] ?? [36, 34, 2];
 }
 function livery(p) {
-	return LIVERY[p.airline?.icao] ?? DEFAULT_LIVERY;
+	const l = LIVERY[p.airline?.icao] ?? DEFAULT_LIVERY;
+	return { crown: WHITE, wing: "#d9dde2", stab: "#d9dde2", ...l };
+}
+function liveryOf(icao) {
+	return LIVERY[icao] ?? DEFAULT_LIVERY;
+}
+
+/** The fuselage alone, for painting the crown over the wings. */
+function fusePath(g, L, fw) {
+	g.moveTo(0, -L / 2);
+	g.quadraticCurveTo(fw / 2, -L / 2 + fw * 0.4, fw / 2, -L / 2 + fw * 1.4);
+	g.lineTo(fw / 2, L * 0.36);
+	g.quadraticCurveTo(fw * 0.3, L / 2, 0, L / 2);
+	g.quadraticCurveTo(-fw * 0.3, L / 2, -fw / 2, L * 0.36);
+	g.lineTo(-fw / 2, -L / 2 + fw * 1.4);
+	g.quadraticCurveTo(-fw / 2, -L / 2 + fw * 0.4, 0, -L / 2);
+}
+/** Both halves of the tailplane. */
+function stabPath(g, L, S, fw, sweep) {
+	for (const s of [-1, 1]) {
+		const ht = S * 0.17;
+		g.moveTo((s * fw) / 3, L * 0.33);
+		g.lineTo(s * ht, L * 0.33 + sweep * 0.35 + L * 0.03);
+		g.lineTo(s * ht, L * 0.33 + sweep * 0.35 + L * 0.07);
+		g.lineTo((s * fw) / 3, L * 0.46);
+		g.closePath();
+	}
 }
 
 /** Top-down aircraft silhouette in metres, nose to -y (north before rotation). */
@@ -1804,31 +1998,89 @@ function planePath(g, L, S, props) {
 	}
 }
 
+/** Passing over Kolkata, not landing or leaving CCU. */
+function isOverflight(p) {
+	return !!p && p.phase === "over";
+}
 function isVehicle(p) {
-	return /^C[1-3]$/.test(p.category ?? "") || /^(FLW|FOLLOW|TUG|FIRE|OPS)/.test(p.callsign ?? "");
+	return /^C[12]$/.test(p.category ?? "") || /^(FLW|FOLLOW|TUG|FIRE|CFT|OPS|AMB)/.test(p.callsign ?? "");
+}
+/** Fixed transmitters (the tower's test beacon, obstacles): not traffic, so not shown. */
+function isFixed(p) {
+	const fixed = /^(TWR|TOWER|BEACON|TEST)\d*$/;
+	return /^C[3-5]$/.test(p.category ?? "") || [p.callsign, p.reg, p.type].some((v) => fixed.test(v ?? ""));
+}
+/** fire: crash fire tender · follow: follow-me car · van: other airside service vehicle. */
+function vehicleKind(p) {
+	const c = p.callsign ?? "";
+	if (/^(FIRE|CFT|AMB)/.test(c) || (p.category === "C1" && !/^(FLW|FOLLOW)/.test(c))) return "fire";
+	if (/^(FLW|FOLLOW)/.test(c)) return "follow";
+	return "van";
 }
 
-/** Ground vehicles (follow-me cars, fire tenders) are little yellow vans, not planes. */
+/**
+ * Airside vehicles, true to size from above (then exaggerated a little so they stay visible):
+ * crash fire tenders are big red trucks with a light bar, follow-me cars are yellow with a
+ * chequered roof sign, other service vans are white with an orange band.
+ */
 function drawVehicle(g, p, st, sx, sy, z, selected) {
 	const m = worldMatrix(cam);
-	const k = Math.max(1, 9 / (6 * z));
+	const kind = vehicleKind(p);
+	const [w, l] = kind === "fire" ? [3, 11] : kind === "follow" ? [1.9, 4.6] : [2.1, 5.4];
+	const k = Math.max(1, (kind === "fire" ? 12 : 9) / (l * z));
+	const blink = Math.floor(performance.now() / 350) % 2;
 	g.setTransform(m[0], m[1], m[2], m[3], sx * DPR, sy * DPR);
 	g.rotate((st.trk * Math.PI) / 180);
 	g.scale(k, k);
 	g.fillStyle = "rgba(30,35,30,0.25)";
-	g.fillRect(-1.2, -2.6, 2.8, 5.6);
-	g.fillStyle = /FIRE/.test(p.callsign ?? "") ? "#d7261e" : "#f2c230";
-	g.fillRect(-1.1, -2.9, 2.2, 5.6);
-	g.fillStyle = "#2b3440";
-	g.fillRect(-0.9, -2.2, 1.8, 1.1);
-	// Roof beacon, blinking.
-	if (Math.floor(performance.now() / 400) % 2) {
-		g.fillStyle = "#ffb000";
-		g.fillRect(-0.5, -0.4, 1, 0.8);
+	g.fillRect(-w / 2 + 0.3, -l / 2 + 0.4, w, l);
+	const body = kind === "fire" ? "#c8161d" : kind === "follow" ? "#f6c000" : "#f4f5f6";
+	g.fillStyle = body;
+	g.fillRect(-w / 2, -l / 2, w, l);
+	g.lineWidth = 0.9 / k / z;
+	g.strokeStyle = INK;
+	g.strokeRect(-w / 2, -l / 2, w, l);
+	if (kind === "fire") {
+		// Cab at the front, roof monitor (water cannon) behind it, white band and a light bar.
+		g.fillStyle = "#2b3440";
+		g.fillRect(-w / 2 + 0.3, -l / 2 + 0.5, w - 0.6, 1.3);
+		g.fillStyle = "#ffffff";
+		g.fillRect(-w / 2, l * 0.1, w, 0.5);
+		g.fillStyle = "#9aa3ad";
+		g.beginPath();
+		g.arc(0, -l / 2 + 3, 0.6, 0, Math.PI * 2);
+		g.fill();
+		g.fillStyle = blink ? "#ff2a2a" : "#2a6dff";
+		g.fillRect(-w / 2 + 0.2, -l / 2 + 2, w * 0.45, 0.45);
+		g.fillStyle = blink ? "#2a6dff" : "#ff2a2a";
+		g.fillRect(0.05, -l / 2 + 2, w * 0.45, 0.45);
+	} else if (kind === "follow") {
+		// Windscreen, then the FOLLOW ME roof board in black and yellow checks.
+		g.fillStyle = "#2b3440";
+		g.fillRect(-w / 2 + 0.2, -l / 2 + 0.9, w - 0.4, 0.8);
+		const cw = (w - 0.2) / 4;
+		for (let i = 0; i < 4; i++)
+			for (let j = 0; j < 2; j++) {
+				g.fillStyle = (i + j) % 2 ? "#111" : "#f6c000";
+				g.fillRect(-w / 2 + 0.1 + i * cw, -0.2 + j * 0.45, cw, 0.45);
+			}
+		if (blink) {
+			g.fillStyle = "#ffb000";
+			g.fillRect(-0.35, 0.8, 0.7, 0.6);
+		}
+	} else {
+		g.fillStyle = "#2b3440";
+		g.fillRect(-w / 2 + 0.2, -l / 2 + 0.6, w - 0.4, 0.9);
+		g.fillStyle = "#ff7a00";
+		g.fillRect(-w / 2, 0.4, w, 0.5);
+		if (blink) {
+			g.fillStyle = "#ffb000";
+			g.fillRect(-0.35, -l / 2 + 1.7, 0.7, 0.5);
+		}
 	}
 	if (selected) {
 		g.beginPath();
-		g.arc(0, 0, 5, 0, Math.PI * 2);
+		g.arc(0, 0, l * 0.8, 0, Math.PI * 2);
 		g.lineWidth = 1 / k / z;
 		g.strokeStyle = "#c2452d";
 		g.stroke();
@@ -1838,7 +2090,8 @@ function drawVehicle(g, p, st, sx, sy, z, selected) {
 function drawPlane(g, p, st, sx, sy, lift, z, selected) {
 	if (isVehicle(p)) return drawVehicle(g, p, st, sx, sy, z, selected);
 	const [L, S, eng, props] = dims(p);
-	const [tail, accent] = livery(p);
+	const liv = livery(p);
+	const { tail } = liv;
 	// "Tiny" exaggeration: never smaller than ~16 px long on screen.
 	const k = Math.max(1, 22 / (L * z));
 	const m = worldMatrix(cam);
@@ -1859,20 +2112,37 @@ function drawPlane(g, p, st, sx, sy, lift, z, selected) {
 	g.setTransform(m[0], m[1], m[2], m[3], sx * DPR, (sy - lift * z * HEIGHT_K) * DPR);
 	g.rotate(r);
 	g.scale(k, k);
+	const fw = Math.max(2.6, L * 0.1);
+	const sweep = props ? 0 : S * 0.2;
+	// Wings (and everything else) in wing grey, then the fuselage crown and tailplane over them.
 	g.beginPath();
 	planePath(g, L, S, props);
-	g.fillStyle = "#ffffff";
+	g.fillStyle = liv.wing;
 	g.fill();
+	g.beginPath();
+	fusePath(g, L, fw);
+	g.fillStyle = liv.crown;
+	g.fill();
+	g.beginPath();
+	stabPath(g, L, S, fw, sweep);
+	g.fillStyle = liv.stab;
+	g.fill();
+	g.beginPath();
+	planePath(g, L, S, props);
 	g.lineWidth = 1.5 / k / z;
 	g.lineJoin = "round";
 	g.strokeStyle = INK;
 	g.stroke();
-	// Tail fin seen from above: a coloured spine over the rear fuselage.
-	const fw = Math.max(2.6, L * 0.1);
+	// The fin seen from above: its painted edge along the rear fuselage, widest at the root.
 	g.fillStyle = tail;
-	g.fillRect(-fw * 0.22, L * 0.18, fw * 0.44, L * 0.32);
-	// Engines.
-	g.fillStyle = accent;
+	g.beginPath();
+	g.moveTo(0, L * 0.22);
+	g.quadraticCurveTo(fw * 0.16, L * 0.32, fw * 0.13, L * 0.49);
+	g.lineTo(-fw * 0.13, L * 0.49);
+	g.quadraticCurveTo(-fw * 0.16, L * 0.32, 0, L * 0.22);
+	g.fill();
+	// Engine cowlings.
+	g.fillStyle = liv.eng;
 	const span = S / 2;
 	const pods = eng >= 4 ? [0.3, 0.55] : eng === 3 ? [0] : [0.33];
 	for (const f of pods)
@@ -1880,16 +2150,21 @@ function drawPlane(g, p, st, sx, sy, lift, z, selected) {
 			if (eng === 3 && s === 1) continue;
 			const ex = eng === 3 ? 0 : s * span * f;
 			const ey = eng === 3 ? L * 0.38 : -L * 0.06 + (props ? 0 : S * 0.2 * f);
-			g.fillRect(ex - 1.1, ey - (props ? 2.6 : 3.2), 2.2, props ? 4.5 : 5.5);
+			// Nacelle: a rounded pod, wider for big fans (widebodies), slimmer for props.
+			const nw = props ? 1.6 : L > 50 ? 3.2 : 2.3;
+			const nl = props ? 4.5 : L > 50 ? 6.6 : 5;
+			g.beginPath();
+			g.roundRect(ex - nw / 2, ey - (props ? 2.6 : 3.2), nw, nl, [nw * 0.45, nw * 0.45, nw * 0.25, nw * 0.25]);
+			g.fill();
 		}
-	// Wingtips in the accent colour.
-	g.fillStyle = tail;
+	// Winglets / wingtips.
+	g.fillStyle = liv.tips;
 	const tipY = -L * 0.08 + (props ? 0 : S * 0.2);
 	for (const s of [-1, 1]) g.fillRect(s > 0 ? span - 1.6 : -span, tipY, 1.6, L * 0.05);
 
 	// Up close: a proper model. Rounded fuselage shading, windscreen, wing panel lines,
 	// engine intakes, livery cheatline and red/green navigation lights.
-	if (L * k * z > 90) drawPlaneDetail(g, L, S, fw, tail, accent, props, pods, eng, k, z);
+	if (L * k * z > 90) drawPlaneDetail(g, L, S, fw, liv, props, pods, eng, k, z);
 
 	if (selected && L * k * z < 90) {
 		g.beginPath();
@@ -1900,7 +2175,7 @@ function drawPlane(g, p, st, sx, sy, lift, z, selected) {
 	}
 }
 
-function drawPlaneDetail(g, L, S, fw, tail, accent, props, pods, eng, k, z) {
+function drawPlaneDetail(g, L, S, fw, liv, props, pods, eng, k, z) {
 	const hair = 1 / k / z; // ~1 screen px in model units
 	const sweep = props ? 0 : S * 0.2;
 	// Fuselage: lit along one side, shaded along the other, so it reads as a cylinder.
@@ -1918,11 +2193,11 @@ function drawPlaneDetail(g, L, S, fw, tail, accent, props, pods, eng, k, z) {
 	g.lineTo(-fw / 2, -L / 2 + fw * 1.4);
 	g.quadraticCurveTo(-fw / 2, -L / 2 + fw * 0.4, 0, -L / 2);
 	g.fill();
-	// Livery: a cheatline down the spine and a painted nose cap.
-	g.fillStyle = tail;
-	g.globalAlpha = 0.85;
-	g.fillRect(-fw * 0.08, -L * 0.36, fw * 0.16, L * 0.56);
-	g.globalAlpha = 1;
+	// Painted crowns that are not white show a darker band where the side paint wraps under.
+	if (liv.crown !== WHITE) {
+		g.fillStyle = "rgba(0,0,0,0.08)";
+		g.fillRect(fw * 0.32, -L * 0.36, fw * 0.18, L * 0.7);
+	}
 	// Windscreen.
 	g.fillStyle = "#1f2a38";
 	g.beginPath();
@@ -1960,7 +2235,8 @@ function drawPlaneDetail(g, L, S, fw, tail, accent, props, pods, eng, k, z) {
 			const ex = eng === 3 ? 0 : s * (S / 2) * f;
 			const ey = eng === 3 ? L * 0.38 : -L * 0.06 + sweep * f;
 			g.beginPath();
-			g.ellipse(ex, ey - (props ? 2.6 : 3.2), 1.0, 0.45, 0, 0, Math.PI * 2);
+			const nw = props ? 1.6 : L > 50 ? 3.2 : 2.3;
+			g.ellipse(ex, ey - (props ? 2.6 : 3.2) + nw * 0.15, nw * 0.4, nw * 0.18, 0, 0, Math.PI * 2);
 			g.fill();
 		}
 	// Navigation lights: red on the left wingtip, green on the right, white on the tail.
@@ -2104,13 +2380,19 @@ function frame() {
 	// Following a selected aircraft moves the camera smoothly.
 	const T = replayTime();
 	shownT = T;
+	if (follow && !tracks.has(follow)) follow = null; // gone out of range: back to the airport
 	if (follow) {
 		const tr = tracks.get(follow);
 		const st = tr && (tr.shown ?? stateAt(tr, T));
 		if (st) {
+			// Centre the plane as drawn (raised by its altitude), not its shadow on the ground.
+			const lift = st.gnd ? 0 : Math.min(st.alt * FT, 1600);
+			const ry = (lift * HEIGHT_K) / TILT;
+			const gx = st.x - ry * sinR;
+			const gy = st.y - ry * cosR;
 			const k = cam.z > 1 ? 0.25 : 0.08;
-			cam.x += (st.x - cam.x) * k;
-			cam.y += (st.y - cam.y) * k;
+			cam.x += (gx - cam.x) * k;
+			cam.y += (gy - cam.y) * k;
 			markMoved();
 		}
 	}
@@ -2139,7 +2421,8 @@ function frame() {
 		const st = (tr.shown = smoothed(tr, raw, nowMs));
 		const lift = st.gnd ? 0 : Math.min(st.alt * FT, 1600);
 		const [sx, sy] = toScreen(st.x, st.y);
-		if (sx < -200 || sx > W + 200 || sy < -200 || sy > H + 600) continue;
+		const syAir = sy - lift * cam.z * HEIGHT_K; // where the plane itself is drawn
+		if (sx < -200 || sx > W + 200 || (sy < -200 && syAir < -200) || (sy > H + 600 && syAir > H + 200)) continue;
 		list.push({ hex, tr, st, sx, sy, lift });
 	}
 	list.sort((a, b) => a.sy - b.sy);
@@ -2805,7 +3088,7 @@ function renderList() {
 	if (openPage !== "flights") return;
 	const dist = (p) => Math.hypot(p.pos[0], p.pos[1]);
 	const row = (p) => {
-		const [tail] = livery(p);
+		const { tail } = livery(p);
 		const air = !p.ground && p.phase !== "ground";
 		const st = isVehicle(p) ? "AIRSIDE" : !air ? (p.parkedAt ? "PARKED" : p.speed > 3 ? "TAXIING" : "ON STAND") : p.phase === "arr" ? `↘ ${(p.alt / 1000).toFixed(1)}K` : p.phase === "dep" ? `↗ ${(p.alt / 1000).toFixed(1)}K` : `${Math.round(p.alt / 100)}`.padStart(3, "0") === "NaN" ? "" : `FL${String(Math.round(p.alt / 100)).padStart(3, "0")}`;
 		const where = p.route ? `${code(p.route.from)} → ${code(p.route.to)}` : p.type || "—";
@@ -2817,8 +3100,13 @@ function renderList() {
 		sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("On the ground", groups.ground) + sec("Overhead", groups.over.slice(0, 12)) + sec("Airside vehicles", groups.veh);
 	const el = $("#page-flights");
 	el.innerHTML = html || `<p class="empty">NO TRAFFIC IN RANGE · Kolkata is quiet. Check back in a minute.</p>`;
-	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, shown ${delayLabel()} behind real life so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
-	for (const r of el.querySelectorAll(".row")) r.addEventListener("click", () => select(r.dataset.hex, true));
+	el.innerHTML +=
+		mode === "recorded"
+			? `<p class="fine">Recorded traffic from ${escapeHtml(recordedClock())}, from adsb.lol's open archive (ODbL). Routes are schedule-based.</p>`
+			: `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, shown ${delayLabel()} behind real life so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
+	// Overflights (not landing or leaving CCU) just open their card; everything else flies there.
+	for (const r of el.querySelectorAll(".row"))
+		r.addEventListener("click", () => select(r.dataset.hex, !isOverflight(tracks.get(r.dataset.hex)?.info)));
 }
 
 /** One plain sentence about the airport right now, and the live count. */
@@ -2834,7 +3122,10 @@ function renderSummary(groups) {
 	if (el.textContent !== text) el.textContent = text;
 	const pill = $("#live-pill");
 	const ok = Date.now() - lastPollOk < 30_000;
-	const pillHtml = `<i class="${ok ? "on" : ""}"></i>${ok ? "Live" : "Reconnecting"} · ${moving + parked}`;
+	const pillHtml =
+		mode === "recorded"
+			? `<i class="rec"></i>Recorded · ${moving + parked}`
+			: `<i class="${ok ? "on" : ""}"></i>${ok ? "Live" : "Reconnecting"} · ${moving + parked}`;
 	if (pill.innerHTML !== pillHtml) pill.innerHTML = pillHtml;
 }
 
@@ -2877,7 +3168,7 @@ function updateCard(T) {
 	}
 	const p = shownInfo(tr) ?? tr.info; // as at the moment on the map
 	const st = tr.shown ?? stateAt(tr, T);
-	const [tail] = livery(p);
+	const { tail } = livery(p);
 	const r = p.route;
 	const status = statusSentence(p, st);
 	const card = $("#card");
@@ -2907,10 +3198,10 @@ function updateCard(T) {
 			<i class="strip" style="background:${tail}"></i>
 			<button class="close" aria-label="Close">✕</button>
 			<div class="top"><b>${escapeHtml(flightName(p))}</b>${escapeHtml(p.airline?.name || "")}${p.callsign && p.callsign !== flightName(p) ? ` · ${escapeHtml(p.callsign)}` : ""}</div>
-			<div class="legs">${leg(r?.from)}<div class="plane">→</div>${leg(r?.to, "to")}</div>
+			${r?.from || r?.to ? `<div class="legs">${leg(r?.from)}<div class="plane">→</div>${leg(r?.to, "to")}</div>` : `<p class="noroute">${isOverflight(p) ? "Passing over Kolkata" : "At or near CCU"} · route not published for ${escapeHtml(p.callsign || "this flight")}</p>`}
 			<div class="status"><span>Status</span><p>${escapeHtml(status)}</p><small class="age"></small></div>
 			${photoHtml(p)}
-			<button class="follow${follow === p.hex ? " on" : ""}" type="button" aria-pressed="${follow === p.hex}">${follow === p.hex ? "Following" : "Follow"}</button>
+			${isOverflight(p) ? "" : `<button class="follow${follow === p.hex ? " on" : ""}" type="button" aria-pressed="${follow === p.hex}">${follow === p.hex ? "Following" : "Follow"}</button>`}
 			<details class="more"${cardDetailsOpen ? " open" : ""}>
 				<summary>Details</summary>
 				<dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
@@ -2919,7 +3210,7 @@ function updateCard(T) {
 		</div>
 		<div class="stub">${stub.map(([k, v]) => `<div><span>${k}</span>${escapeHtml(v)}</div>`).join("")}</div>`;
 		card.querySelector(".more").addEventListener("toggle", (e) => (cardDetailsOpen = e.target.open));
-		card.querySelector(".follow").addEventListener("click", () => {
+		card.querySelector(".follow")?.addEventListener("click", () => {
 			follow = follow === p.hex ? null : p.hex;
 			if (follow) {
 				// Zoom in close enough to see it taxi, then track it.
@@ -2936,7 +3227,7 @@ function updateCard(T) {
 		});
 	}
 	const ageEl = card.querySelector(".age");
-	const ageText = age == null ? "" : `${delayLabel()} behind real life`;
+	const ageText = age == null ? "" : mode === "recorded" ? `Recorded ${recordedClock()}` : `${delayLabel()} behind real life`;
 	if (ageEl && ageEl.textContent !== ageText) ageEl.textContent = ageText;
 }
 const WAKE = { A1: "light", A2: "small", A3: "medium", A4: "high-vortex", A5: "heavy", A7: "helicopter" };
@@ -2969,7 +3260,7 @@ function renderCollection() {
 	const stamps = [...WISHLIST, ...extra]
 		.map((k) => {
 			const got = collection.airlines[k];
-			const [tail] = LIVERY[k] ?? DEFAULT_LIVERY;
+			const { tail } = liveryOf(k);
 			return `<div class="stamp${got ? " got" : ""}"><i style="background:${tail}"></i>${escapeHtml(names[k] || got?.name || k)}</div>`;
 		})
 		.join("");
@@ -3207,6 +3498,7 @@ function pick(x, y) {
 
 function tickClock() {
 	$("#clock").textContent = `${istParts().hm} IST`;
+	renderRecorded();
 	const nm = nextMetro();
 	$("#metro").textContent = nm ? `Next train from Jai Hind ~${nm} (estimated from the timetable).` : "Trains run from about 07:40 to 21:18.";
 }
@@ -3384,7 +3676,8 @@ function drawFog(nowMs) {
  * a rubber band rather than stopping dead, and while dragging it resists instead of following.
  */
 function clampCam() {
-	if (!island) return;
+	// Following a plane goes wherever it goes; letting go springs back toward the airport.
+	if (!island || follow) return;
 	const dx = cam.x - island.cx;
 	const dy = cam.y - island.cy;
 	const u = dx * island.ux + dy * island.uy;
@@ -3460,6 +3753,7 @@ async function boot() {
 	window.addEventListener("resize", resize);
 	tickClock();
 	setInterval(tickClock, 15_000);
+	renderRecorded();
 	$("#phase").textContent = PHASE_LABEL[currentSky.phase];
 	document.body.dataset.sky = currentSky.phase;
 	const groundP = REAL ? loadGround().catch(() => null) : null;
