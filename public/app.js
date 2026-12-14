@@ -6,8 +6,21 @@
 
 const ARP = { lat: 22.65389, lon: 88.44667 };
 const ROT = (-96 * Math.PI) / 180; // runway heading 006° → pointing left; west (terminal) → down
-const TILT = 0.78;
-const HEIGHT_K = 0.62; // screen pixels per metre of height, per unit zoom
+// The camera looks down at `pitch` degrees: the ground is squashed by sin(pitch), and heights rise
+// by cos(pitch). 51° is the classic diorama view; lower looks across the airfield to the horizon.
+const PITCH_DEFAULT = 51;
+const PITCH_MIN = 30;
+const PITCH_MAX = 85;
+let pitch = PITCH_DEFAULT;
+let pitchGoal = null; // eased tilt change
+let TILT = 0.78;
+let HEIGHT_K = 0.62; // screen pixels per metre of height, per unit zoom
+function setPitch(deg) {
+	pitch = Math.min(PITCH_MAX, Math.max(PITCH_MIN, deg));
+	TILT = Math.sin((pitch * Math.PI) / 180);
+	HEIGHT_K = Math.cos((pitch * Math.PI) / 180);
+}
+setPitch(PITCH_DEFAULT);
 // Traffic is replayed this far behind live: every aircraft then only moves between positions we
 // already know, so nothing is guessed ahead and nothing jumps. The server keeps the history.
 const REPLAY_MS = 120_000;
@@ -34,6 +47,7 @@ const PIXEL = 1 / Math.min(window.devicePixelRatio || 1, 2); // map pixels at de
 let A = null; // airport.json
 const cam = { x: -250, y: -150, z: 0.3 }; // z: CSS px per metre
 let baseCam = null; // camera the base layer was last drawn with
+let baseTilt = 0.78; // and its tilt
 let baseDirty = true;
 let lastBaseDraw = 0;
 
@@ -435,7 +449,7 @@ function drawBase() {
 }
 function startBaseJob() {
 	baseDirty = false;
-	baseJob = { cam: { ...cam }, it: drawBasePixels(), started: performance.now() };
+	baseJob = { cam: { ...cam }, tilt: [TILT, HEIGHT_K], it: drawBasePixels(), started: performance.now() };
 }
 /**
  * Advance the off-screen redraw for at most `budget` ms. While it runs, the drawing code sees the
@@ -445,8 +459,9 @@ function stepBaseJob(budget) {
 	const job = baseJob;
 	if (!job) return;
 	const liveCam = { ...cam };
-	const saved = [DPR, W, H, bctx, lctx];
+	const saved = [DPR, W, H, bctx, lctx, TILT, HEIGHT_K];
 	Object.assign(cam, job.cam);
+	[TILT, HEIGHT_K] = job.tilt;
 	DPR = 1 / PIXEL;
 	W += 2 * MARGIN;
 	H += 2 * MARGIN;
@@ -462,7 +477,7 @@ function stepBaseJob(budget) {
 		console.error("map redraw failed", err);
 		failed = true;
 	} finally {
-		[DPR, W, H, bctx, lctx] = saved;
+		[DPR, W, H, bctx, lctx, TILT, HEIGHT_K] = saved;
 		Object.assign(cam, liveCam);
 	}
 	if (failed) {
@@ -482,6 +497,7 @@ function stepBaseJob(budget) {
 		g.drawImage(back, 0, 0);
 	}
 	baseCam = job.cam;
+	baseTilt = job.tilt[0];
 	baseJob = null;
 	lastBaseDraw = performance.now();
 	placeBase();
@@ -1461,14 +1477,30 @@ function drawApproachFlash(nowMs) {
 	ctx.restore();
 }
 
+/** Distance haze: none in the diorama view, thickening as the camera looks across the field. */
+let horizonKey = "";
+function placeHorizon() {
+	const k = Math.min(1, Math.max(0, (47 - pitch) / 17));
+	const n = currentSky ? nightFactor() : 0;
+	const key = `${k.toFixed(2)}|${n.toFixed(2)}`;
+	if (key === horizonKey) return;
+	horizonKey = key;
+	const el = $("#horizon");
+	el.style.opacity = String(k * 0.9);
+	// Pale blue-grey by day, deep blue at night.
+	const mix = (a, b) => Math.round(a + (b - a) * n);
+	el.style.setProperty("--horizon", `rgb(${mix(214, 22)}, ${mix(226, 30)}, ${mix(236, 52)})`);
+}
+
 /** While the camera moves, slide the last base drawing with CSS instead of redrawing it. */
 function placeBase() {
 	if (!baseCam) return;
 	const s = cam.z / baseCam.z;
+	const sy = (s * TILT) / baseTilt; // a tilt change squashes the ground vertically
 	const [bx, by] = toScreen(baseCam.x, baseCam.y);
 	const tx = bx + MARGIN - (W / 2 + MARGIN) * s;
-	const ty = by + MARGIN - (H / 2 + MARGIN) * s;
-	const t = `translate(${tx}px, ${ty}px) scale(${s})`;
+	const ty = by + MARGIN - (H / 2 + MARGIN) * sy;
+	const t = `translate(${tx}px, ${ty}px) scale(${s}, ${sy})`;
 	base.style.transform = t;
 	lights.style.transform = t;
 }
@@ -1598,7 +1630,7 @@ function shownInfo(tr) {
 	if (st.gnd) phase = "ground";
 	else if (phase === "ground") phase = p.route?.from?.icao === "VECC" ? "dep" : "arr"; // airborne at that moment
 	const parkedAt = tr.parked && p.parkedAt && p.parkedAt <= T + 30_000 && st.spd < 1 ? p.parkedAt : undefined;
-	return { ...p, pos: [st.x, st.y], alt: st.alt, ground: !!st.gnd, speed: st.spd, track: st.trk, phase, parkedAt };
+	return { ...p, pos: [st.x, st.y], alt: st.alt, ground: !!st.gnd, speed: st.spd, track: st.trk, phase, parkedAt, bay: st.bay };
 }
 
 const delayLabel = () => {
@@ -2273,10 +2305,12 @@ function frame() {
 	if (baseDirty && !baseJob && !descent && (!moving || nowMs - lastBaseDraw > 250)) startBaseJob();
 	if (baseJob && !descent) stepBaseJob(moving ? 5 : 9);
 	placeBase();
+	placeHorizon();
 
 	// Following a selected aircraft moves the camera smoothly.
 	const T = replayTime();
 	shownT = T;
+	directorStep(nowMs);
 	if (follow && !tracks.has(follow)) follow = null; // gone out of range: back to the airport
 	if (follow) {
 		const tr = tracks.get(follow);
@@ -2331,6 +2365,7 @@ function frame() {
 	drawPuffs(T);
 	drawApproachFlash(nowMs);
 	drawTaxiRoute(T);
+	drawGroundMarkers(list, nowMs);
 	drawn = [];
 	for (const o of list) {
 		drawPlane(ctx, o.tr.info, o.st, o.sx, o.sy, o.lift, cam.z, o.hex === selected);
@@ -2344,7 +2379,7 @@ function frame() {
 	const rank = (o) => (o.hex === selected || o.hex === hover ? 0 : !o.st.gnd ? 1 : 2) * 2 + (labelled.has(o.hex) ? 0 : 1);
 	const nowLabelled = new Set();
 	for (const o of [...list].sort((p, q) => rank(p) - rank(q))) {
-		const forced = o.hex === selected || o.hex === hover;
+		const forced = o.hex === selected || o.hex === hover || (auto && o.hex === follow);
 		const veh = isVehicle(o.tr.info);
 		const show = forced || (veh ? cam.z > 1.1 : o.tr.parked ? cam.z > 0.7 : true);
 		if (!show) continue;
@@ -2360,6 +2395,56 @@ function frame() {
 	drawStationLabel();
 	drawRain(nf);
 	if (selected) updateCard(T);
+}
+
+/**
+ * A ring on the ground under each aircraft on the ground, so its state reads at any zoom:
+ * green breathing = at a gate with the transponder on; amber dashed, still = remembered at a
+ * stand after the transponder went quiet; blue pulsing outward = taxiing. Zoomed far out, where a
+ * plane is a few pixels, the ring becomes a solid dot.
+ */
+const MARK = { gate: "74, 222, 128", mem: "245, 166, 35", taxi: "96, 165, 250" };
+function drawGroundMarkers(list, nowMs) {
+	ctx.save();
+	for (const o of list) {
+		if (!o.st.gnd || isVehicle(o.tr.info)) continue;
+		const kind = o.tr.parked ? "mem" : o.st.spd > 3 ? "taxi" : "gate";
+		const rgb = MARK[kind];
+		const len = dims(o.tr.info)[0] || 40;
+		const r = Math.max(10, len * cam.z * 0.62); // never smaller than the plane icon
+		const phase = reduceMotion ? 0.5 : ((nowMs + (parseInt(o.hex, 16) % 997)) % (kind === "taxi" ? 1400 : 2600)) / (kind === "taxi" ? 1400 : 2600);
+		ctx.lineWidth = Math.max(1.5, Math.min(3, r / 10));
+		if (kind === "mem") {
+			ctx.setLineDash([4, 4]);
+			ctx.strokeStyle = `rgba(${rgb}, 0.9)`;
+			ctx.fillStyle = `rgba(${rgb}, 0.12)`;
+			ctx.beginPath();
+			ctx.ellipse(o.sx, o.sy, r, r * TILT, 0, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.stroke();
+			ctx.setLineDash([]);
+		} else if (kind === "gate") {
+			const a = 0.45 + 0.35 * Math.sin(phase * Math.PI * 2);
+			ctx.strokeStyle = `rgba(${rgb}, ${0.55 + a * 0.4})`;
+			ctx.fillStyle = `rgba(${rgb}, ${a * 0.25})`;
+			ctx.beginPath();
+			ctx.ellipse(o.sx, o.sy, r, r * TILT, 0, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.stroke();
+		} else {
+			ctx.strokeStyle = `rgba(${rgb}, 0.9)`;
+			ctx.beginPath();
+			ctx.ellipse(o.sx, o.sy, r * 0.8, r * 0.8 * TILT, 0, 0, Math.PI * 2);
+			ctx.stroke();
+			// The pulse: a ring that grows and fades.
+			const rr = r * (0.8 + phase * 0.9);
+			ctx.strokeStyle = `rgba(${rgb}, ${0.8 * (1 - phase)})`;
+			ctx.beginPath();
+			ctx.ellipse(o.sx, o.sy, rr, rr * TILT, 0, 0, Math.PI * 2);
+			ctx.stroke();
+		}
+	}
+	ctx.restore();
 }
 
 /* --------------------------------------------------------------------------------------------
@@ -2892,7 +2977,9 @@ function drawStationLabel() {
 
 let openPage = null;
 const TITLES = { flights: "Flight board", logbook: "Logbook", airport: "The airport", sources: "Sources", about: "About Tiny CCU", contribute: "Contribute" };
+const isPhone = () => window.innerWidth <= 760;
 function openDrawer(page) {
+	if (isPhone() && selected) select(null); // one sheet at a time on a phone
 	openPage = page;
 	$("#drawer").hidden = false;
 	$("#drawer-title").textContent = TITLES[page] ?? page;
@@ -2957,7 +3044,14 @@ $("#drawer-close").addEventListener("click", closeDrawer);
 	});
 }
 // Realistic style: one panel. Pages open inside it, under the buttons, instead of a side drawer.
-if (REAL) $("#bar").append($("#drawer"));
+// On phones it stays a bottom sheet: inside the bar, the bar's blur would confine it to the bar.
+function placeDrawer() {
+	const want = REAL && window.innerWidth > 760 ? $("#bar") : document.body;
+	const d = $("#drawer");
+	if (d.parentElement !== want) want.append(d);
+}
+placeDrawer();
+window.addEventListener("resize", placeDrawer);
 
 let hintGone = false;
 function hideHint() {
@@ -2970,6 +3064,19 @@ setTimeout(hideHint, 12_000);
 function escapeHtml(s = "") {
 	return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
+
+let listFilter = "all"; // all | air | ground | gates
+
+/** When this track last touched down, from its samples (ms), if we saw it. */
+function landedAt(tr) {
+	const s = tr.samples;
+	for (let i = s.length - 1; i > 0; i--) if (s[i].gnd && !s[i - 1].gnd) return s[i].t;
+	return null;
+}
+const agoText = (ms) => {
+	const m = Math.max(0, Math.round(ms / 60_000));
+	return m < 1 ? "just now" : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+};
 
 function renderList() {
 	const groups = { arr: [], dep: [], ground: [], over: [], veh: [] };
@@ -2993,10 +3100,58 @@ function renderList() {
 		return `<div class="row${p.hex === selected ? " sel" : ""}" data-hex="${p.hex}"><i class="tail" style="background:${tail}"></i><span class="fl">${escapeHtml(flightName(p))}</span><span class="rt">${escapeHtml(where)}<small>${escapeHtml(sub)}</small></span><span class="st${air ? " air" : ""}">${escapeHtml(st)}</span></div>`;
 	};
 	const sec = (title, arr) => (arr.length ? `<h3><span>${title}</span><span>${arr.length}</span></h3>${arr.sort((a, b) => dist(a) - dist(b)).map(row).join("")}` : "");
+	// Gates: aircraft on a bay, live ("at gate") or remembered after the transponder went quiet.
+	const gates = groups.ground.filter((p) => p.bay);
+	const taxi = groups.ground.filter((p) => !p.bay);
+	const gateRow = (p) => {
+		const { tail } = livery(p);
+		const tr = tracks.get(p.hex);
+		const landed = tr && landedAt(tr);
+		const T = shownT ?? replayTime();
+		const when = p.parkedAt ? `last heard ${agoText(T - p.parkedAt)}` : landed ? `landed ${agoText(T - landed)}` : p.route?.from?.icao === "VECC" ? `for ${cityOf(p.route.to)}` : "";
+		const badge = p.parkedAt ? `<span class="st mem" title="Transponder off: remembered where it parked">Remembered</span>` : `<span class="st">At gate</span>`;
+		return `<div class="row${p.hex === selected ? " sel" : ""}" data-hex="${p.hex}"><i class="tail" style="background:${tail}"></i><span class="fl">${escapeHtml(flightName(p))}</span><span class="rt">Bay ${escapeHtml(p.bay)}${p.type ? ` · ${escapeHtml(p.type)}` : ""}<small>${escapeHtml(when)}</small></span>${badge}</div>`;
+	};
+	const gateSec = gates.length
+		? `<h3><span>At the gates</span><span>${gates.length}</span></h3>${gates
+				.sort((a, b) => String(a.bay).localeCompare(String(b.bay), "en", { numeric: true }))
+				.map(gateRow)
+				.join("")}`
+		: `<p class="empty">No aircraft at the gates right now${groups.ground.length ? "" : " (ground traffic needs the relay)"}.</p>`;
+	const airN = groups.arr.length + groups.dep.length + groups.over.length;
+	const tabs = [
+		["all", "All", total + groups.over.length + groups.veh.length],
+		["air", "Air", airN],
+		["ground", "Ground", groups.ground.length + groups.veh.length],
+		["gates", "Gates", gates.length],
+	];
+	const page = $("#page-flights");
+	// The tabs are built once and only their counts change, so a tap never lands on a replaced button.
+	if (!page.querySelector(".seg")) {
+		page.innerHTML = `<div class="seg" role="tablist">${tabs.map(([k, label]) => `<button role="tab" data-f="${k}">${label}<b></b></button>`).join("")}</div><div class="fl-body"></div>`;
+		for (const b of page.querySelectorAll(".seg button"))
+			b.addEventListener("click", () => {
+				listFilter = b.dataset.f;
+				renderList();
+			});
+	}
+	for (const [k, , n] of tabs) {
+		const b = page.querySelector(`.seg button[data-f="${k}"]`);
+		b.setAttribute("aria-selected", String(listFilter === k));
+		const t = String(n);
+		if (b.lastChild.textContent !== t) b.lastChild.textContent = t;
+	}
 	const html =
-		sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("On the ground", groups.ground) + sec("Overhead", groups.over.slice(0, 12)) + sec("Airside vehicles", groups.veh);
-	const el = $("#page-flights");
+		listFilter === "air"
+			? sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("Overhead", groups.over.slice(0, 20))
+			: listFilter === "ground"
+				? sec("Taxiing and holding", taxi) + gateSec.replace("<h3>", "<h3 class='sub'>") + sec("Airside vehicles", groups.veh)
+				: listFilter === "gates"
+					? gateSec
+					: sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("On the ground", groups.ground) + sec("Overhead", groups.over.slice(0, 12)) + sec("Airside vehicles", groups.veh);
+	const el = page.querySelector(".fl-body");
 	el.innerHTML = html || `<p class="empty">NO TRAFFIC IN RANGE · Kolkata is quiet. Check back in a minute.</p>`;
+	el.innerHTML += `<p class="legend"><span><i style="--c:rgb(${MARK.gate})"></i>At gate</span><span><i class="dash" style="--c:rgb(${MARK.mem})"></i>Remembered</span><span><i style="--c:rgb(${MARK.taxi})"></i>Taxiing</span></p>`;
 	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, shown ${delayLabel()} behind real life so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
 	// Overflights (not landing or leaving CCU) just open their card; everything else flies there.
 	for (const r of el.querySelectorAll(".row"))
@@ -3014,6 +3169,13 @@ function renderSummary(groups) {
 	const text = `${parts.join(" · ")}.`;
 	const el = $("#summary");
 	if (el.textContent !== text) el.textContent = text;
+	// Phones: the same facts in one compact strip at the bottom.
+	const ms = $("#mstat");
+	if (ms) {
+		const wx = Number.isFinite(weather?.metar?.tempC) ? `${Math.round(weather.metar.tempC)}°` : "";
+		const m = `<i class="${Date.now() - lastPollOk < 30_000 ? "on" : ""}"></i><b>${moving + parked}</b> live<span>·</span><b>${moving}</b> moving<span>·</span><b>${parked}</b> parked${rwy ? `<span>·</span>RWY <b>${rwy}</b>` : ""}${wx ? `<span>·</span>${wx}` : ""}`;
+		if (ms.innerHTML !== m) ms.innerHTML = m;
+	}
 	const pill = $("#live-pill");
 	const ok = Date.now() - lastPollOk < 30_000;
 	const pillHtml = `<i class="${ok ? "on" : ""}"></i>${ok ? "Live" : "Reconnecting"} · ${moving + parked}`;
@@ -3021,6 +3183,7 @@ function renderSummary(groups) {
 }
 
 function select(hex, fly = false) {
+	if (hex && isPhone() && openPage) closeDrawer(); // one sheet at a time on a phone
 	selected = hex;
 	follow = fly ? hex : follow === hex ? hex : null;
 	$("#card").hidden = !hex;
@@ -3179,13 +3342,176 @@ for (const ev of ["pointerdown", "wheel"])
 		() => {
 			userMoved = true;
 			homing = null; // the user takes over
+			stopAutopilot();
 		},
 		{ passive: true },
 	);
 $("#home").addEventListener("click", goHome);
+$("#tilt").addEventListener("click", cycleTilt);
+$("#watch").addEventListener("click", () => (auto ? stopAutopilot() : startAutopilot()));
+$("#oa-stop").addEventListener("click", stopAutopilot);
+$("#oa-full").addEventListener("click", () => toggleFullscreen());
+function toggleFullscreen() {
+	if (document.fullscreenElement) document.exitFullscreen?.();
+	else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+// ?watch starts in autopilot (for a TV or a second screen). Otherwise, after five quiet minutes
+// with nothing open, the camera starts directing itself; any touch takes it back.
+{
+	const wantWatch = QS.has("watch");
+	setInterval(() => {
+		if (auto || descent || !A) return;
+		if (wantWatch && !userMoved) return startAutopilot();
+		if (!selected && !openPage && performance.now() - lastInput > 5 * 60_000 && document.visibilityState === "visible") startAutopilot();
+	}, 2000);
+}
+live.addEventListener("contextmenu", (e) => e.preventDefault()); // right-drag tilts
 window.addEventListener("resize", () => {
 	requestAnimationFrame(() => A && !userMoved && !descent && fitAirport()); // after resize() updates W, H
 });
+/* --------------------------------------------------------------------------------------------
+ * Autopilot: the camera directs itself, like a live broadcast. It cuts to the most interesting
+ * thing happening (a landing beats a take-off beats a taxi beats an arrival far out), stays
+ * with it until the moment is over, and between movements tours the parked aircraft. Any touch,
+ * drag, scroll or key hands the camera back.
+ * ------------------------------------------------------------------------------------------ */
+
+let auto = null; // { hex, kind, since, tour: Set of hexes already toured }
+let autoTick = 0;
+
+/** What a track is doing right now, as a shot, with how much it is worth watching. */
+function shotFor(tr) {
+	const p = shownInfo(tr);
+	if (!p || isVehicle(p)) return null;
+	const st = tr.shown ?? stateAt(tr, shownT ?? replayTime());
+	if (!st) return null;
+	const dist = Math.hypot(st.x, st.y);
+	if (st.gnd) {
+		if (st.spd > 40) return { kind: p.phase === "dep" || p.route?.from?.icao === "VECC" ? "takeoff" : "rollout", score: 98, p, st };
+		if (st.spd > 4) return { kind: "taxi", score: 55, p, st };
+		return { kind: "parked", score: 10, p, st };
+	}
+	if (p.phase === "arr") {
+		if (st.alt < 4500 && dist < 22_000) return { kind: "final", score: 100 - dist / 1000, p, st };
+		if (dist < 60_000) return { kind: "inbound", score: 40 - dist / 3000, p, st };
+	}
+	if (p.phase === "dep" && dist < 30_000 && st.alt < 9000) return { kind: "climb", score: st.alt < 3000 ? 90 : 45, p, st };
+	return null;
+}
+
+/** Is the current shot still worth holding? */
+function shotLive(kind, shot, held) {
+	if (!shot) return false;
+	switch (kind) {
+		case "final":
+		case "rollout":
+			// Down, slowed and a beat to settle.
+			return shot.kind === "final" || shot.kind === "rollout" || (shot.kind === "taxi" && held < 12_000);
+		case "takeoff":
+		case "climb":
+			return (shot.kind === "takeoff" || shot.kind === "climb") && shot.st.alt < 5000;
+		case "taxi":
+			return shot.kind === "taxi" && held < 25_000;
+		case "inbound":
+			return shot.kind === "inbound" && held < 20_000;
+		case "parked":
+			return held < 9000;
+	}
+	return false;
+}
+
+/** Frame a shot: closer and lower for runway moments, wider for aircraft far out. */
+function frameShot(shot) {
+	const len = dims(shot.p)[0] || 40;
+	const [px, pitchDeg] = {
+		final: [120, 34],
+		rollout: [140, 34],
+		takeoff: [140, 34],
+		climb: [80, 40],
+		taxi: [150, 42],
+		inbound: [50, PITCH_DEFAULT],
+		parked: [170, 42],
+	}[shot.kind];
+	follow = shot.p.hex;
+	zoomGoal = { z: Math.min(Z_MAX, Math.max(Z_MIN, px / len)), sx: W / 2, sy: H / 2 };
+	tiltTo(pitchDeg);
+}
+
+function directorStep(nowMs) {
+	if (!auto || nowMs - autoTick < 500) return;
+	autoTick = nowMs;
+	const shots = [];
+	for (const [, tr] of tracks) {
+		const sh = shotFor(tr);
+		if (sh) shots.push(sh);
+	}
+	const cur = auto.hex && tracks.get(auto.hex) ? shotFor(tracks.get(auto.hex)) : null;
+	const held = nowMs - auto.since;
+	const best = shots.filter((x) => x.kind !== "parked").sort((a, b) => b.score - a.score)[0];
+	let next = null;
+	if (!shotLive(auto.kind, cur, held)) next = best;
+	// Something much better (a landing while touring the apron) cuts in after a minimum shot.
+	else if (best && best.p.hex !== auto.hex && held > 8000 && best.score > (cur?.score ?? 0) + 30) next = best;
+	if (!next && !shotLive(auto.kind, cur, held)) {
+		// Quiet: tour the apron, one parked aircraft after another.
+		const parked = shots.filter((x) => x.kind === "parked" && !auto.tour.has(x.p.hex));
+		if (!parked.length) auto.tour.clear();
+		next = parked[Math.floor(Math.random() * parked.length)] ?? shots.find((x) => x.kind === "parked") ?? null;
+		if (next) auto.tour.add(next.p.hex);
+	}
+	if (next && (next.p.hex !== auto.hex || next.kind !== auto.kind)) {
+		auto.hex = next.p.hex;
+		auto.kind = next.kind;
+		auto.since = nowMs;
+		frameShot(next);
+	} else if (!next && !cur) {
+		// Nothing at all: the whole airport.
+		auto.hex = null;
+		auto.kind = null;
+		if (follow) goHome();
+	}
+	renderOnAir(auto.hex ? (cur && cur.p.hex === auto.hex ? cur : next) : null);
+}
+
+const SHOT_TAG = { final: "ON FINAL", rollout: "LANDING", takeoff: "TAKE-OFF", climb: "DEPARTING", taxi: "TAXIING", inbound: "INBOUND", parked: "ON STAND" };
+function renderOnAir(shot) {
+	const el = $("#onair");
+	if (!el) return;
+	if (!shot) {
+		$("#oa-tag").textContent = "WATCHING";
+		$("#oa-title").textContent = "Kolkata airport";
+		$("#oa-sub").textContent = "Waiting for the next movement";
+		$("#oa-line").textContent = "";
+		return;
+	}
+	const p = shot.p;
+	$("#oa-tag").textContent = SHOT_TAG[shot.kind] ?? "LIVE";
+	$("#oa-title").textContent = `${flightName(p)}${p.airline?.name ? ` · ${p.airline.name}` : ""}`;
+	$("#oa-sub").textContent = p.route ? `${cityOf(p.route.from)} → ${cityOf(p.route.to)}` : p.type || "";
+	$("#oa-line").textContent = statusSentence(p, shot.st);
+}
+
+function startAutopilot() {
+	if (auto || descent) return;
+	select(null);
+	closeDrawer();
+	hideHint();
+	auto = { hex: null, kind: null, since: 0, tour: new Set() };
+	autoTick = 0;
+	document.body.classList.add("autopilot");
+	$("#onair").hidden = false;
+	$("#watch")?.setAttribute("aria-pressed", "true");
+}
+function stopAutopilot() {
+	if (!auto) return;
+	auto = null;
+	follow = null;
+	document.body.classList.remove("autopilot");
+	$("#onair").hidden = true;
+	$("#watch")?.setAttribute("aria-pressed", "false");
+	tiltTo(PITCH_DEFAULT);
+}
+
 function markMoved() {
 	baseDirty = true;
 	lastInput = performance.now();
@@ -3207,6 +3533,34 @@ function zoomAt(sx, sy, factor) {
 let zoomGoal = null; // { z, sx, sy }
 let glide = null; // { vx, vy } in screen px per ms
 let homing = null; // animated return to the whole-airport view
+
+/** Tilt the camera, keeping the ground point at the screen centre where it is. */
+function tiltTo(deg) {
+	pitchGoal = Math.min(PITCH_MAX, Math.max(PITCH_MIN, deg));
+	if (reduceMotion) {
+		setPitch(pitchGoal);
+		pitchGoal = null;
+		markMoved();
+	}
+	updateTiltUi();
+}
+const PITCH_STEPS = [
+	[PITCH_DEFAULT, "Diorama"],
+	[PITCH_MIN, "Low"],
+	[PITCH_MAX, "Top-down"],
+];
+function cycleTilt() {
+	const cur = pitchGoal ?? pitch;
+	let i = PITCH_STEPS.findIndex(([d]) => Math.abs(d - cur) < 2);
+	tiltTo(PITCH_STEPS[(i + 1) % PITCH_STEPS.length][0]);
+}
+function updateTiltUi() {
+	const cur = pitchGoal ?? pitch;
+	const step = PITCH_STEPS.find(([d]) => Math.abs(d - cur) < 2);
+	const b = $("#tilt");
+	if (b) b.title = `Camera angle: ${step ? step[1] : `${Math.round(cur)}°`} (T to change; Shift-drag or right-drag to tilt)`;
+}
+updateTiltUi();
 
 /** Fly back to the view of the whole airport. */
 function goHome() {
@@ -3249,6 +3603,13 @@ function stepCamera(now) {
 			zoomGoal = null;
 		}
 	}
+	if (pitchGoal != null) {
+		const k = 1 - Math.exp(-dt / 110);
+		const next = Math.abs(pitchGoal - pitch) < 0.2 ? pitchGoal : pitch + (pitchGoal - pitch) * k;
+		setPitch(next);
+		if (next === pitchGoal) pitchGoal = null;
+		markMoved();
+	}
 	if (homing) {
 		// Ease position and zoom together (zoom in log space, so it feels even).
 		const k = Math.min(1, (now - homing.t0) / 650);
@@ -3278,7 +3639,7 @@ live.addEventListener("pointerdown", (e) => {
 	glide = null;
 	zoomGoal = null;
 	dragVel = { vx: 0, vy: 0, t: performance.now(), x: e.clientX, y: e.clientY };
-	if (pointers.size === 1) dragStart = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false };
+	if (pointers.size === 1) dragStart = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false, tilt: e.shiftKey || e.button === 2 ? pitch : null };
 	if (pointers.size === 2) {
 		const [a, b] = [...pointers.values()];
 		pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: cam.z };
@@ -3305,6 +3666,14 @@ live.addEventListener("pointermove", (e) => {
 	if (Math.hypot(dx, dy) > 4) dragStart.moved = true;
 	if (!dragStart.moved) return;
 	live.classList.add("dragging");
+	if (dragStart.tilt != null) {
+		// Drag up to look across the airfield, down to look straight down.
+		pitchGoal = null;
+		setPitch(dragStart.tilt + dy * 0.25);
+		updateTiltUi();
+		markMoved();
+		return;
+	}
 	follow = null;
 	hideHint();
 	{
@@ -3340,7 +3709,7 @@ const endPointer = (e) => {
 				const zT = Math.min(Z_MAX, Math.max(cam.z, 150 / L));
 				if (zT > cam.z * 1.05) zoomGoal = { z: zT, sx: W / 2, sy: H / 2 };
 			}
-		} else if (dragStart && performance.now() - dragVel.t < 80 && Math.hypot(dragVel.vx, dragVel.vy) > 0.15) {
+		} else if (dragStart && dragStart.tilt == null && performance.now() - dragVel.t < 80 && Math.hypot(dragVel.vx, dragVel.vy) > 0.15) {
 			glide = { vx: dragVel.vx, vy: dragVel.vy };
 		}
 		dragStart = null;
@@ -3360,6 +3729,13 @@ live.addEventListener(
 	{ passive: false },
 );
 window.addEventListener("keydown", (e) => {
+	if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName ?? "")) return;
+	if (e.key === "w" || e.key === "W") {
+		auto ? stopAutopilot() : startAutopilot();
+		return;
+	}
+	if (auto && !["f", "F", "Shift", "Meta", "Control", "Alt"].includes(e.key)) stopAutopilot();
+	if ((e.key === "f" || e.key === "F") && auto) toggleFullscreen();
 	if (e.key === "Escape") {
 		select(null);
 		follow = null;
@@ -3368,6 +3744,9 @@ window.addEventListener("keydown", (e) => {
 	if (e.key === "+" || e.key === "=") zoomSmooth(W / 2, H / 2, 1.5);
 	if (e.key === "-") zoomSmooth(W / 2, H / 2, 1 / 1.5);
 	if (e.key === "0") goHome();
+	if ((e.key === "t" || e.key === "T") && !e.metaKey && !e.ctrlKey && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName ?? "")) cycleTilt();
+	if (e.key === "[") tiltTo((pitchGoal ?? pitch) - 6);
+	if (e.key === "]") tiltTo((pitchGoal ?? pitch) + 6);
 });
 
 function pick(x, y) {

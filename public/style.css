@@ -340,6 +340,62 @@ dd {
 .row .st.air {
 	color: #9cc8ff;
 }
+.row .st.mem {
+	color: #f0b35a;
+}
+
+/* Map ring colours, explained under the flight board. */
+.legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 14px;
+	margin: 10px 0 0;
+	font-size: 11px;
+	color: var(--muted);
+}
+.legend i {
+	display: inline-block;
+	width: 10px;
+	height: 7px;
+	margin-right: 5px;
+	border: 2px solid var(--c);
+	border-radius: 50%;
+	vertical-align: -1px;
+}
+.legend i.dash {
+	border-style: dashed;
+}
+
+/* Flight list filter: All / Air / Ground / Gates. */
+.seg {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 2px;
+	padding: 2px;
+	margin: 2px 0 8px;
+	border-radius: 9px;
+	background: rgba(255, 255, 255, 0.06);
+}
+.seg button {
+	padding: 6px 2px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--muted);
+	font: 600 12px/1 inherit;
+	font-family: inherit;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.seg button b {
+	margin-left: 4px;
+	font-weight: 500;
+	opacity: 0.7;
+}
+.seg button[aria-selected="true"] {
+	background: rgba(255, 255, 255, 0.14);
+	color: #fff;
+}
 
 /* Logbook: stamps. */
 .stamps {
@@ -538,7 +594,16 @@ dd {
 }
 
 /* Back to the whole airport. */
-#home {
+#horizon {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	opacity: 0;
+	background: linear-gradient(to bottom, var(--horizon, rgb(214, 226, 236)) 0%, var(--horizon, rgb(214, 226, 236)) 6%, transparent 48%);
+}
+#home,
+#tilt,
+#watch {
 	position: fixed;
 	right: 14px;
 	bottom: 48px;
@@ -557,11 +622,24 @@ dd {
 	z-index: 5;
 	transition: background 0.15s, transform 0.15s;
 }
-#home:hover {
+#home:hover,
+#tilt:hover,
+#watch:hover {
 	background: rgba(22, 26, 36, 0.88);
 }
-#home:active {
+#home:active,
+#tilt:active,
+#watch:active {
 	transform: scale(0.94);
+}
+#tilt {
+	bottom: 94px;
+}
+#watch {
+	bottom: 140px;
+}
+#watch[aria-pressed="true"] {
+	background: #e5484d;
 }
 
 /* ---- Small screens ------------------------------------------------------------------------ */
@@ -1240,6 +1318,12 @@ html.retro #summary {
 	html:not(.retro) #home {
 		bottom: 14px;
 	}
+	html:not(.retro) #tilt {
+		bottom: 60px;
+	}
+	html:not(.retro) #watch {
+		bottom: 106px;
+	}
 
 	/* The flight card: a dark glass card at the top right. */
 	html:not(.retro) #card {
@@ -1447,4 +1531,243 @@ html:not(.retro) #live-pill:empty {
 	margin: 4px 0 10px;
 	font: 13px/1.4 var(--sans);
 	color: #a7afbb;
+}
+
+/* ---- Phones, realistic style: a status strip, the panel as a bottom sheet -------------------- */
+#mstat {
+	display: none;
+}
+@media (max-width: 760px) {
+	html:not(.retro) #mstat {
+		position: fixed;
+		left: 10px;
+		bottom: 44px;
+		z-index: 4;
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		max-width: calc(100vw - 72px);
+		padding: 7px 11px;
+		border-radius: 999px;
+		background: rgba(22, 26, 36, 0.78);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+		color: #c9d0da;
+		font: 12px/1 var(--sans);
+		white-space: nowrap;
+		overflow: hidden;
+	}
+	html:not(.retro) #mstat b {
+		color: #fff;
+		font-weight: 600;
+	}
+	html:not(.retro) #mstat span {
+		opacity: 0.4;
+	}
+	html:not(.retro) #mstat i {
+		width: 7px;
+		height: 7px;
+		margin-right: 2px;
+		border-radius: 50%;
+		background: #8a93a0;
+	}
+	html:not(.retro) #mstat i.on {
+		background: #4ade80;
+		box-shadow: 0 0 6px #4ade80;
+	}
+	/* The hint would sit on the strip: the strip says enough. */
+	html:not(.retro) #hint {
+		display: none;
+	}
+	html:not(.retro) #drawer {
+		left: 6px;
+		right: 6px;
+		bottom: 34px;
+		height: min(62vh, 560px);
+		border-radius: 16px 16px 0 0;
+		background: rgba(18, 22, 31, 0.94);
+		backdrop-filter: blur(14px);
+		-webkit-backdrop-filter: blur(14px);
+		box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.4);
+	}
+	/* The flight card: a bottom sheet with a short photo. */
+	html:not(.retro) #card {
+		left: 6px;
+		right: 6px;
+		top: auto;
+		bottom: 34px;
+		width: auto;
+		transform: none;
+		max-height: 56vh;
+		overflow: auto;
+		grid-template-columns: 1fr;
+		border-radius: 16px 16px 0 0;
+		animation: sheet 0.2s ease-out;
+	}
+	@keyframes sheet {
+		from {
+			transform: translateY(24px);
+			opacity: 0;
+		}
+	}
+	html:not(.retro) #card .photo > a,
+	html:not(.retro) #card .photo.loading {
+		max-height: 150px;
+		aspect-ratio: auto;
+	}
+	html:not(.retro) #card .photo.loading {
+		height: 120px;
+	}
+	/* Room for a sheet: the map buttons and strip hide while one is open. */
+	body:has(#drawer:not([hidden])) #mstat,
+	body:has(#drawer:not([hidden])) #tilt,
+	body:has(#drawer:not([hidden])) #home,
+	body:has(#card:not([hidden])) #mstat,
+	body:has(#card:not([hidden])) #tilt,
+	body:has(#card:not([hidden])) #home,
+	body:has(#drawer:not([hidden])) #watch,
+	body:has(#card:not([hidden])) #watch {
+		display: none;
+	}
+}
+
+/* ---- Autopilot: the map becomes a broadcast. Chrome steps aside; a lower third names the shot. */
+body.autopilot #bar,
+body.autopilot #card,
+body.autopilot #drawer,
+body.autopilot #mstat,
+body.autopilot #hint,
+body.autopilot #home,
+body.autopilot #tilt,
+body.autopilot #watch {
+	display: none !important;
+}
+#onair[hidden] {
+	display: none;
+}
+#onair .oa-badge {
+	position: fixed;
+	top: 14px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 12px 7px 10px;
+	border-radius: 999px;
+	background: rgba(14, 17, 22, 0.82);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	color: #fff;
+	font: 700 11px/1 var(--sans);
+	letter-spacing: 0.12em;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+#onair .oa-badge i {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #e5484d;
+	box-shadow: 0 0 0 0 rgba(229, 72, 77, 0.6);
+	animation: onair 1.6s ease-out infinite;
+}
+#onair .oa-badge span {
+	padding: 4px 7px;
+	border-radius: 999px;
+	background: #f5c542;
+	color: #1a1a1a;
+	letter-spacing: 0.08em;
+}
+@keyframes onair {
+	to {
+		box-shadow: 0 0 0 9px rgba(229, 72, 77, 0);
+	}
+}
+#onair .oa-l3 {
+	position: fixed;
+	left: 22px;
+	bottom: 58px;
+	z-index: 6;
+	display: grid;
+	gap: 4px;
+	max-width: min(560px, calc(100vw - 44px));
+	padding: 14px 20px 14px 18px;
+	border-left: 4px solid #f5c542;
+	border-radius: 4px 12px 12px 4px;
+	background: linear-gradient(90deg, rgba(14, 17, 22, 0.9), rgba(14, 17, 22, 0.72));
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	color: #fff;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+	animation: l3in 0.35s ease-out;
+}
+@keyframes l3in {
+	from {
+		transform: translateX(-16px);
+		opacity: 0;
+	}
+}
+#onair .oa-l3 b {
+	font: 700 22px/1.15 var(--sans);
+	letter-spacing: -0.01em;
+}
+#onair .oa-l3 span {
+	font: 500 15px/1.3 var(--sans);
+	color: #f5c542;
+}
+#onair .oa-l3 small {
+	font: 13px/1.4 var(--sans);
+	color: #c4cad3;
+}
+#onair .oa-l3 span:empty,
+#onair .oa-l3 small:empty {
+	display: none;
+}
+#onair .oa-btns {
+	position: fixed;
+	top: 12px;
+	right: 12px;
+	z-index: 6;
+	display: flex;
+	gap: 6px;
+}
+#onair .oa-btns button {
+	height: 34px;
+	min-width: 34px;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 999px;
+	background: rgba(14, 17, 22, 0.78);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	color: #fff;
+	font: 600 13px/1 var(--sans);
+	cursor: pointer;
+}
+#onair .oa-btns button:hover {
+	background: rgba(14, 17, 22, 0.95);
+}
+@media (max-width: 760px) {
+	#onair .oa-badge {
+		top: 10px;
+		left: 12px;
+		transform: none;
+	}
+	#onair .oa-l3 {
+		left: 8px;
+		right: 8px;
+		bottom: 42px;
+		padding: 11px 14px;
+	}
+	#onair .oa-l3 b {
+		font-size: 18px;
+	}
+	#onair .oa-l3 span {
+		font-size: 13.5px;
+	}
+	#onair .oa-l3 small {
+		font-size: 12px;
+	}
 }
