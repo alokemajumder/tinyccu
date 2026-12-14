@@ -5,4 +5,9 @@ window.TINYCCU = {
 		// { label: "Buy me a chai", url: "https://..." },
 	],
 	upi: "", // e.g. "name@bank"
+	// Everyone who chips in is thanked on the Contribute page. Add names as they come in;
+	// someone who would rather not be named can be listed as "Anonymous".
+	donors: [
+		// "Name",
+	],
 };
