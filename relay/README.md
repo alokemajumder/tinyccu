@@ -6,6 +6,27 @@ The relay is a small Node program that runs somewhere else, such as a Mac, a Ras
 
 It asks adsb.fi every 3 s while someone is watching the site and every 30 s otherwise, well inside adsb.fi's limit of one request a second, and falls back to OpenSky if adsb.fi fails.
 
+There are two ways round:
+
+- **Pull** (Vercel, Netlify): a small function the site asks every 4 s while someone is watching. It fetches adsb.fi (OpenSky as a fallback) and answers. Nothing runs between requests, so it fits free plans that only run code on a request. Set the Worker secrets `RELAY_URL` and `RELAY_TOKEN`.
+- **Push** (Railway, a Mac, a Pi): `relay.mjs` runs all the time and sends the traffic to the site's `POST /api/ingest`. Set only `RELAY_TOKEN`.
+
+## On Vercel (free Hobby plan)
+
+1. At [vercel.com](https://vercel.com), **Add New → Project →** import this repository.
+2. Set **Root Directory** to `relay`, Framework Preset **Other**, and deploy. The function is at `https://<project>.vercel.app/api/ccu`.
+3. On your computer, in this repository: `sh relay/new-token.sh`. It makes a token, gives it to the Worker as `RELAY_TOKEN`, and copies it to your clipboard without printing it.
+4. In the Vercel project's **Settings → Environment Variables**, add `RELAY_TOKEN` (paste), then **Redeploy**. Optionally add `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET` for the fallback.
+5. Tell the site where to ask: `npx wrangler secret put RELAY_URL` and paste `https://<project>.vercel.app/api/ccu`.
+
+`https://tinyccu.com/api/health` then shows the `relay` source with a growing `ok` count and `"fresh": true`.
+
+The Hobby plan is free for personal, non-commercial projects: 1 million function calls and 4 CPU-hours a month. At one call every 4 s, only while someone is watching, Tiny CCU stays under that even if watched all day. If a limit is ever reached, Vercel pauses the function and the site goes back to its other feeds by itself.
+
+## On Netlify (free plan)
+
+Same function, same steps: **Add new site → Import an existing project →** this repository, **Base directory** `relay`, no build command. It is at `https://<site>.netlify.app/api/ccu`; add `RELAY_TOKEN` under **Site configuration → Environment variables**, redeploy, then `npx wrangler secret put RELAY_URL` with that address. Netlify's free plan has a monthly credit limit that stops, rather than bills, when used up.
+
 ## On Railway (free, always on)
 
 Railway's Free plan ($5 of usage credit a month, no card) is plenty: the relay uses well under $1 of it. Free services sleep only when they stop making outbound requests, and the relay makes one every few seconds.

@@ -25,6 +25,12 @@ export interface Env {
 	 * answer Cloudflare) and pushes CCU's traffic, ground included, to POST /api/ingest.
 	 */
 	RELAY_TOKEN?: string;
+	/**
+	 * Or the other way round: a URL the site asks for CCU's traffic, for hosts that only run code
+	 * on a request (relay/api/ccu.mjs on Vercel, relay/netlify/functions/ccu.mjs on Netlify).
+	 * Sent the same RELAY_TOKEN.
+	 */
+	RELAY_URL?: string;
 	/** The same OpenSky client under the names OpenSky's own credentials file uses. */
 	clientId?: string;
 	clientSecret?: string;
@@ -235,6 +241,15 @@ const readsb = (body: any, at: number) => ((body.ac ?? body.aircraft ?? []) as a
 
 const SOURCES: Source[] = [
 	{
+		// A relay function outside Cloudflare (Vercel or Netlify): adsb.fi with CCU's ground traffic.
+		// Every 4 s at most, and only while someone is watching: well inside the free plans.
+		name: "relay",
+		minIntervalMs: 4000,
+		enabled: (env) => !!env.RELAY_URL && !!env.RELAY_TOKEN,
+		request: async (env) => new Request(env.RELAY_URL!, { headers: { authorization: `Bearer ${env.RELAY_TOKEN}` } }),
+		parse: readsb,
+	},
+	{
 		// Your own receiver near CCU: free, unlimited, and the only thing that reliably sees taxiing aircraft.
 		name: "own-receiver",
 		minIntervalMs: 1000,
@@ -394,7 +409,7 @@ export class Radar extends DurableObject<Env> {
 			failures: this.failures,
 			source: this.snapshot?.source,
 			aircraft: this.snapshot?.aircraft.length ?? 0,
-			relay: this.health.relay ? { ...this.health.relay, fresh: Date.now() - this.relayAt < RELAY_FRESH_MS } : { configured: !!this.env.RELAY_TOKEN },
+			relay: { push: this.health["relay-push"] ?? null, pull: !!this.env.RELAY_URL, fresh: Date.now() - this.relayAt < RELAY_FRESH_MS },
 			sources: SOURCES.map((s) => ({
 				name: s.name,
 				enabled: s.enabled(this.env),
@@ -547,7 +562,7 @@ export class Radar extends DurableObject<Env> {
 		this.relayAt = at;
 		this.lastPoll = at;
 		this.failures = 0;
-		const h = (this.health.relay ??= { last: 0, until: 0, ok: 0, fail: 0, status: 0 });
+		const h = (this.health["relay-push"] ??= { last: 0, until: 0, ok: 0, fail: 0, status: 0 });
 		h.last = at;
 		h.ok++;
 		h.status = 200;
@@ -556,11 +571,12 @@ export class Radar extends DurableObject<Env> {
 
 	private async poll() {
 		this.lastPoll = Date.now();
-		// The relay is pushing fresh traffic: no need to ask anyone else.
-		if (Date.now() - this.relayAt < RELAY_FRESH_MS) return;
-		for (let k = 0; k < SOURCES.length; k++) {
-			const i = (this.cursor + k) % SOURCES.length;
+		// While the relay is fresh (pushed or pulled) it is the only source; it is always asked first.
+		const fresh = Date.now() - this.relayAt < RELAY_FRESH_MS;
+		const order = SOURCES.map((_, k) => (this.cursor + k) % SOURCES.length).sort((a, b) => Number(SOURCES[b].name === "relay") - Number(SOURCES[a].name === "relay"));
+		for (const i of order) {
 			const src = SOURCES[i];
+			if (fresh && src.name !== "relay") continue;
 			const st = (this.health[src.name] ??= { last: 0, until: 0, ok: 0, fail: 0, status: 0 });
 			const now = Date.now();
 			if (!src.enabled(this.env) || now < st.until || now - st.last < minInterval(src, this.env)) continue;
@@ -590,6 +606,7 @@ export class Radar extends DurableObject<Env> {
 				st.error = undefined;
 				this.failures = 0;
 				this.cursor = (i + 1) % SOURCES.length;
+				if (src.name === "relay") this.relayAt = at;
 				return;
 			} catch (err: any) {
 				st.fail++;

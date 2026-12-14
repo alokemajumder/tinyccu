@@ -109,7 +109,7 @@ uv run --no-project python scripts/build_routes.py data/vrs   # see the script f
 2. Put your links in `public/config.js` (GitHub, donation page, UPI ID; empty values are hidden).
 3. `npm run deploy`. It stamps asset URLs so visitors get the new version straight away, then runs `wrangler deploy`. The poller picks up new code immediately (`code_update_strategy: immediate`).
 
-4. Optional, for ground traffic: run the [relay](relay/README.md) somewhere outside Cloudflare: Railway's free plan keeps it on around the clock, or a Mac is enough (`sh relay/setup-mac.sh`). adsb.fi and OpenSky see CCU's taxiing and parked aircraft but do not answer Cloudflare, so the relay fetches them and pushes them to the site.
+4. Optional, for ground traffic: run the [relay](relay/README.md) outside Cloudflare: a free Vercel or Netlify function the site asks, or a program on Railway or a Mac that pushes. adsb.fi and OpenSky see CCU's taxiing and parked aircraft but do not answer Cloudflare, so the relay fetches them and pushes them to the site.
 
 Building for another airport? Most of the work is the data: change `ORIGIN` and the AIP tables in `scripts/build_airport.py`, the bounds in `scripts/fetch_osm.sh` and `scripts/build_ground.py`, and `ARP` in `src/worker.ts`.
 
