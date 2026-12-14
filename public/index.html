@@ -14,10 +14,18 @@
 		<meta name="twitter:card" content="summary" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<link rel="preload" href="/data/airport.json" as="fetch" crossorigin />
-		<link rel="stylesheet" href="/style.css?v=mxnly4kp" />
+		<link rel="stylesheet" href="/style.css?v=mxnmke2k" />
 		<script>
-			// Realistic by default; ?style=retro brings back the blocky look.
-			if (/[?&]style=retro\b/.test(location.search)) {
+			// Realistic by default; ?style=retro (or the Retro button, remembered here) brings back the blocky look.
+			(function () {
+				var m = /[?&]style=(retro|realistic)\b/.exec(location.search);
+				try {
+					if (m) localStorage.setItem("tinyccu.style", m[1]);
+					else if (localStorage.getItem("tinyccu.style") === "retro") m = [0, "retro"];
+				} catch (e) {}
+				window.TINYCCU_STYLE = m && m[1] === "retro" ? "retro" : "realistic";
+			})();
+			if (window.TINYCCU_STYLE === "retro") {
 				document.documentElement.classList.add("retro");
 				document.write('<link rel="stylesheet" href="/retro.css" />');
 			}
@@ -56,6 +64,8 @@
 				<button data-page="logbook" title="Your logbook" aria-label="Logbook"><i aria-hidden="true">★</i><span class="lbl">Logbook</span></button>
 				<button data-page="airport" title="About the airport" aria-label="Airport"><i aria-hidden="true">⌂</i><span class="lbl">Airport</span></button>
 				<button data-page="sources" title="Data sources" aria-label="Sources"><i aria-hidden="true">ⓘ</i><span class="lbl">Sources</span></button>
+				<button data-page="about" title="About Tiny CCU" aria-label="About"><i aria-hidden="true">?</i><span class="lbl">About</span></button>
+				<button id="style-toggle" type="button"><i aria-hidden="true">◐</i><span class="lbl">Retro</span></button>
 				<button data-page="contribute" class="give" title="Contribute" aria-label="Contribute"><i aria-hidden="true">♥</i><span class="lbl">Contribute</span></button>
 			</nav>
 		</header>
@@ -89,6 +99,38 @@
 				<p class="fine">Layout from the AAI eAIP (AIRAC 09-2026) and OpenStreetMap. Not for navigation.</p>
 			</section>
 			<section class="page" id="page-contribute" hidden></section>
+			<section class="page" id="page-about" hidden>
+				<p class="lede">
+					A small, live model of Netaji Subhas Chandra Bose International Airport, Kolkata. Every aircraft on it is real, taken from
+					community receivers that pick up the position each plane broadcasts.
+				</p>
+				<h3><span>Two minutes behind real life</span></h3>
+				<p class="lede">
+					Positions arrive every few seconds. Showing them two minutes late means every plane only ever moves between places it has
+					actually been, so nothing jumps or is guessed. The flight list and cards describe the same moment the map shows.
+				</p>
+				<h3><span>Reading the map</span></h3>
+				<ul class="attrib">
+					<li>Tap a plane, or a row in Flights, to see where it is from and going and what it is doing. Follow keeps it in view.</li>
+					<li>The yellow dashed line is the taxi route it will probably take, along the real taxiways.</li>
+					<li>Light follows the sun over Kolkata. At night the taxiway, runway and apron lights come on, and the approach lights flash toward the runway.</li>
+					<li>Mist, fog and rain come from the airport's live weather report.</li>
+					<li>Drag to pan, scroll or pinch to zoom. The corner button (or the 0 key) takes you back to the whole airport.</li>
+				</ul>
+				<h3><span>What is estimated</span></h3>
+				<p class="lede">
+					The runway in use (from the wind), routes (from published schedules), taxi routes, bays and parked aircraft are good
+					guesses, not official information. Aircraft on the ground are only seen when a receiver near the airport picks them up.
+				</p>
+				<h3><span>Privacy</span></h3>
+				<p class="lede">No ads, no cookies, no analytics. Your logbook is kept only in this browser.</p>
+				<h3><span>Who makes it</span></h3>
+				<p class="lede">
+					A non-commercial, open-source project (MIT licence). Not affiliated with the Airports
+					Authority of India or any airline. <b>Not for navigation.</b>
+				</p>
+				<div class="btns"><a class="btn" href="https://github.com/alokemajumder/tinyccu" target="_blank" rel="noopener">Code on GitHub</a></div>
+			</section>
 			<section class="page" id="page-sources" hidden>
 				<p class="lede">A non-commercial, open-source project. Not affiliated with AAI or any airline; not for navigation.</p>
 				<ul class="attrib">
@@ -148,7 +190,7 @@
 			</div>
 		</div>
 
-		<script src="/config.js?v=mxnly4kp"></script>
-		<script type="module" src="/app.js?v=mxnly4kp"></script>
+		<script src="/config.js?v=mxnmke2k"></script>
+		<script type="module" src="/app.js?v=mxnmke2k"></script>
 	</body>
 </html>
