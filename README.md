@@ -10,20 +10,20 @@
 
 ![A flight card: Air India Express IX 1197 from Delhi, inbound 22 km out and descending, with a photo of the aircraft and a Follow button](docs/card.jpg)
 
-Tiny CCU is a non-commercial, open-source project in the spirit of [Tiny SFO](https://tinysfo.com) and [Tiny BLR](https://tiny-blr.notacp.workers.dev/). It is not affiliated with the Airports Authority of India or any airline. **Not for navigation.**
+Tiny CCU is a non-commercial, open-source project. It is not affiliated with the Airports Authority of India or any airline. **Not for navigation.**
 
 ## Features
 
 - **Real traffic, smooth motion.** Aircraft are shown two minutes behind real life, so every plane moves only between positions that have already been received: nothing is guessed ahead, and nothing jumps.
 - **The real airfield.** Runways and bays from the AAI eAIP; taxiways, aprons and buildings from OpenStreetMap; taxiway names, signs and the taxi network from the X-Plane Scenery Gateway; all on a Copernicus Sentinel-2 satellite image.
-- **One calm panel.** The airport's name, a live count, one sentence about what is happening ("Runway 01R in use · 5 aircraft moving, 3 parked"), the weather in words, and sections for flights, your logbook, the airport, sources and how to contribute.
+- **One calm panel.** The airport's name, a live count, one sentence about what is happening ("Runway 01R in use · 5 aircraft moving, 3 parked"), the weather in words, and sections for flights, your logbook, the airport, sources, an About page and how to contribute.
 - **Flight cards.** Tap any aircraft, or a row in the flight list, to see where it is from and going, what it is doing in plain words ("Taxiing to the terminal apron via A · 9 kt", "On final for runway 01R · 4 km out"), a photo of the aircraft, and its model, registration and type. **Follow** zooms in and tracks it.
 - **Taxi routes** drawn along the real taxiway network.
 - **Everything in sync.** The flight list, counts and card all describe the same moment the map shows.
 - **Day, dusk and night**, following the sun over Kolkata. At night the taxiway centrelines, runway edges and apron floodlights come on, and the sequenced flashing approach lights run toward each runway. Live weather (METAR) brings mist, fog and rain.
 - **Easy to explore.** Pan and zoom stay around the airfield with a soft, rubber-band edge, and one button (or the 0 key) glides back to the whole airport.
 - **Fast on phones.** No framework, no build step: one canvas renderer that never blocks a frame.
-- A **retro, blocky style** is one URL away: [`?style=retro`](https://tinyccu.com/?style=retro).
+- A **retro, blocky style** is one click away: the **Retro** button switches styles (your choice is remembered), or link straight to it with [`?style=retro`](https://tinyccu.com/?style=retro).
 
 ## How it works
 

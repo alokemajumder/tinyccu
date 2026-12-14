@@ -2704,12 +2704,12 @@ function drawStationLabel() {
  * ------------------------------------------------------------------------------------------ */
 
 let openPage = null;
-const TITLES = { flights: "Flight board", logbook: "Logbook", airport: "The airport", sources: "Sources", contribute: "Contribute" };
+const TITLES = { flights: "Flight board", logbook: "Logbook", airport: "The airport", sources: "Sources", about: "About Tiny CCU", contribute: "Contribute" };
 function openDrawer(page) {
 	openPage = page;
 	$("#drawer").hidden = false;
 	$("#drawer-title").textContent = TITLES[page] ?? page;
-	for (const x of document.querySelectorAll("#bar nav button")) x.setAttribute("aria-pressed", String(x.dataset.page === page));
+	for (const x of document.querySelectorAll("#bar nav button[data-page]")) x.setAttribute("aria-pressed", String(x.dataset.page === page));
 	for (const sct of document.querySelectorAll(".page")) sct.hidden = sct.id !== `page-${page}`;
 	if (page === "logbook") renderCollection();
 	if (page === "flights") renderList();
@@ -2744,12 +2744,31 @@ function renderContribute() {
 function closeDrawer() {
 	openPage = null;
 	$("#drawer").hidden = true;
-	for (const x of document.querySelectorAll("#bar nav button")) x.setAttribute("aria-pressed", "false");
+	for (const x of document.querySelectorAll("#bar nav button[data-page]")) x.setAttribute("aria-pressed", "false");
 }
-for (const b of document.querySelectorAll("#bar nav button")) {
+for (const b of document.querySelectorAll("#bar nav button[data-page]")) {
 	b.addEventListener("click", () => (openPage === b.dataset.page ? closeDrawer() : openDrawer(b.dataset.page)));
 }
 $("#drawer-close").addEventListener("click", closeDrawer);
+
+// Switch between the realistic and retro styles. The style is set as the page loads, so this
+// reloads; the choice is remembered in this browser, and the URL shares it.
+{
+	const btn = $("#style-toggle");
+	const next = REAL ? "retro" : "realistic";
+	btn.querySelector(".lbl").textContent = REAL ? "Retro" : "Realistic";
+	btn.title = REAL ? "Switch to the retro, blocky style" : "Switch to the realistic style";
+	btn.setAttribute("aria-label", btn.title);
+	btn.addEventListener("click", () => {
+		try {
+			localStorage.setItem("tinyccu.style", next);
+		} catch {}
+		const url = new URL(location.href);
+		if (next === "retro") url.searchParams.set("style", "retro");
+		else url.searchParams.delete("style");
+		location.href = url.toString();
+	});
+}
 // Realistic style: one panel. Pages open inside it, under the buttons, instead of a side drawer.
 if (REAL) $("#bar").append($("#drawer"));
 
