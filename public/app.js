@@ -8,7 +8,13 @@ const ARP = { lat: 22.65389, lon: 88.44667 };
 const ROT = (-96 * Math.PI) / 180; // runway heading 006° → pointing left; west (terminal) → down
 const TILT = 0.78;
 const HEIGHT_K = 0.62; // screen pixels per metre of height, per unit zoom
-const DELAY_MS = 9000; // draw this far behind live so there are samples on both sides (feeds refresh every 2–6 s)
+// Traffic is replayed this far behind live: every aircraft then only moves between positions we
+// already know, so nothing is guessed ahead and nothing jumps. The server keeps the history.
+const REPLAY_MS = 120_000;
+const MIN_DELAY_MS = 9000; // when the server has little history yet (it was idle), start here
+let delayMs = null; // current delay; grows to REPLAY_MS by playing slightly slow
+let playT = null; // the moment being shown (server clock, ms)
+let playAt = 0; // performance.now() of the last playT step
 const POLL_MS = 2000;
 const KT = 0.514444; // m/s per knot
 const FT = 0.3048;
@@ -1409,46 +1415,77 @@ function placeBase() {
 
 const tracks = new Map(); // hex → { samples: [], info }
 let clockOffset = 0; // server time - local time
+let lastSampleT = 0; // newest position time received; the next poll asks only for newer ones
 let liveSource = "";
 
 async function poll() {
 	try {
-		const res = await fetch("/api/live", { cache: "no-store" });
+		const res = await fetch(`/api/live${lastSampleT ? `?since=${lastSampleT}` : ""}`, { cache: "no-store" });
 		if (!res.ok) throw new Error(res.status);
 		const j = await res.json();
 		clockOffset = j.now - Date.now();
+		if (delayMs == null) {
+			// First answer: replay as far back as the server's history allows, up to REPLAY_MS.
+			const span = j.oldest ? j.now - j.oldest : 0;
+			delayMs = Math.min(REPLAY_MS, Math.max(MIN_DELAY_MS, span - 4000));
+		}
 		liveSource = j.source;
 		$("#live-source").textContent = `Right now aircraft are coming from ${j.source}.`;
 		const seen = new Set();
+		const now = Date.now() + clockOffset;
+		const trackFor = (p) => {
+			let t = tracks.get(p.hex);
+			if (!t) tracks.set(p.hex, (t = { samples: [], info: p, firstSeen: Date.now() }));
+			return t;
+		};
+		const add = (t, x) => {
+			if (t.parked) {
+				// Back on the air after sitting at a bay: drop the held parked samples from here on.
+				t.parked = false;
+				while (t.samples.length && t.samples[t.samples.length - 1].t >= x[0]) t.samples.pop();
+			}
+			const last = t.samples[t.samples.length - 1];
+			if (last && x[0] <= last.t) return;
+			t.samples.push({ t: x[0], x: x[1], y: x[2], alt: x[3], trk: x[4], spd: x[5], gnd: !!x[6] });
+		};
 		for (const p of j.aircraft) {
 			seen.add(p.hex);
-			let t = tracks.get(p.hex);
-			if (!t) tracks.set(p.hex, (t = { samples: [], info: p, firstSeen: Date.now() }));
-			t.info = p;
-			if (t.parked) {
-				t.parked = false;
-				t.samples = [];
-			}
-			const last = t.samples[t.samples.length - 1];
-			if (!last || p.seenAt > last.t) {
-				t.samples.push({ t: p.seenAt, x: p.pos[0], y: p.pos[1], alt: p.alt, trk: p.track, spd: p.speed, gnd: p.ground });
-				if (t.samples.length > 40) t.samples.shift();
-			}
+			trackFor(p).info = p;
 			noteCollection(p);
 		}
-		const now = Date.now() + clockOffset;
-		// Parked aircraft (transponder off at the bay): one fixed sample, kept fresh.
+		for (const [hex, tr] of Object.entries(j.trails ?? {})) {
+			seen.add(hex);
+			const t = tracks.get(hex) ?? (tr.info ? trackFor(tr.info) : null);
+			if (!t) continue;
+			if (tr.info && !t.info) t.info = tr.info;
+			for (const x of tr.s) {
+				add(t, x);
+				if (x[0] > lastSampleT) lastSampleT = x[0];
+			}
+		}
+		// Keep enough to cover the replay, and no more.
+		for (const [, t] of tracks) {
+			const keep = now - REPLAY_MS - 60_000;
+			while (t.samples.length > 2 && t.samples[1].t < keep) t.samples.shift();
+		}
+		// Parked aircraft (transponder off at the bay): held at the bay. A plane that was just
+		// taxiing keeps its track, so the replay still shows it rolling in before it stops.
 		for (const p of j.parked ?? []) {
 			seen.add(p.hex);
-			let t = tracks.get(p.hex);
-			if (!t) tracks.set(p.hex, (t = { samples: [], info: p, firstSeen: Date.now() }));
+			const t = trackFor(p);
 			t.info = { ...p, ground: true, phase: "ground" };
+			const hold = { t: now, x: p.pos[0], y: p.pos[1], alt: 0, trk: p.track, spd: 0, gnd: true };
+			const last = t.samples[t.samples.length - 1];
+			if (!t.samples.length) t.samples.push({ ...hold, t: now - REPLAY_MS - 60_000 });
+			else if (t.parked && last.spd === 0 && t.samples.length > 1 && t.samples[t.samples.length - 2].spd === 0) t.samples.pop();
+			else if (!t.parked && last) t.samples.push({ ...hold, t: last.t + 1000 }); // stop where it was last heard
 			t.parked = true;
-			t.samples = [{ t: now, x: p.pos[0], y: p.pos[1], alt: 0, trk: p.track, spd: 0, gnd: true }];
+			t.samples.push(hold);
 		}
+		const shown = now - (delayMs ?? MIN_DELAY_MS);
 		for (const [hex, t] of tracks) {
 			const last = t.samples[t.samples.length - 1];
-			if (!seen.has(hex) && (!last || now - last.t > 90_000)) tracks.delete(hex);
+			if (!seen.has(hex) && (!last || shown - last.t > 60_000)) tracks.delete(hex);
 		}
 		renderList();
 		renderTicker();
@@ -1457,6 +1494,30 @@ async function poll() {
 	}
 	setTimeout(poll, POLL_MS);
 }
+
+/**
+ * The moment the map shows. It advances with the clock, but while the delay is still short (the
+ * server had just woken up) it runs at 85% speed until it is REPLAY_MS behind; too far behind
+ * (a sleeping tab) it skips forward.
+ */
+function replayTime() {
+	const now = Date.now() + clockOffset;
+	const target = delayMs ?? MIN_DELAY_MS;
+	const p = performance.now();
+	if (playT == null || Math.abs(now - target - playT) > 30_000 && target === REPLAY_MS) playT = now - target;
+	else {
+		const dt = Math.min(p - playAt, 250);
+		playT += dt * (now - playT < REPLAY_MS ? 0.85 : 1);
+		if (now - playT > REPLAY_MS) playT = now - REPLAY_MS; // never further back than that
+		if (delayMs != null) delayMs = Math.min(REPLAY_MS, now - playT);
+	}
+	playAt = p;
+	return playT;
+}
+const delayLabel = () => {
+	const d = Math.round((delayMs ?? MIN_DELAY_MS) / 1000);
+	return d >= 90 ? `${Math.round(d / 60)} min` : `${d}s`;
+};
 
 const lerp = (a, b, t) => a + (b - a) * t;
 function lerpAngle(a, b, t) {
@@ -1469,6 +1530,7 @@ function stateAt(tr, T) {
 	const s = tr.samples;
 	if (!s.length) return null;
 	let st;
+	if (T < s[0].t - 1500) return null; // not heard yet at the moment being replayed
 	if (T <= s[0].t) st = { ...s[0] };
 	else {
 		let i = s.length - 1;
@@ -1950,13 +2012,13 @@ function frame() {
 	if (descent) stepDescent(nowMs);
 	stepCamera(nowMs);
 	drawFog(nowMs);
-	const moving = interacting || zoomGoal || glide;
+	const moving = interacting || zoomGoal || glide || homing;
 	if (baseDirty && !baseJob && !descent && (!moving || nowMs - lastBaseDraw > 250)) startBaseJob();
 	if (baseJob && !descent) stepBaseJob(moving ? 5 : 9);
 	placeBase();
 
 	// Following a selected aircraft moves the camera smoothly.
-	const T = Date.now() + clockOffset - DELAY_MS;
+	const T = replayTime();
 	if (follow) {
 		const tr = tracks.get(follow);
 		const st = tr && (tr.shown ?? stateAt(tr, T));
@@ -2622,7 +2684,7 @@ function renderList() {
 		sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("On the ground", groups.ground) + sec("Overhead", groups.over.slice(0, 12)) + sec("Airside vehicles", groups.veh);
 	const el = $("#page-flights");
 	el.innerHTML = html || `<p class="empty">NO TRAFFIC IN RANGE · Kolkata is quiet. Check back in a minute.</p>`;
-	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, drawn ${DELAY_MS / 1000}s behind. Routes are schedule-based unless a live board confirms them.</p>`;
+	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, replayed ${delayLabel()} behind live so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
 	for (const r of el.querySelectorAll(".row")) r.addEventListener("click", () => select(r.dataset.hex, true));
 }
 
@@ -2647,7 +2709,7 @@ function updateCard(T) {
 	const status = statusSentence(p, st);
 	const card = $("#card");
 	const last = tr.samples[tr.samples.length - 1];
-	const age = last ? Math.max(0, Math.round((Date.now() + clockOffset - last.t) / 1000)) : null;
+	const age = last ? Math.max(0, Math.round((T - Math.min(T, last.t)) / 1000)) : null;
 	const key = JSON.stringify([p.hex, p.flight, r, p.gate, p.reg, status, Math.round((st?.alt ?? 0) / 100), Math.round(st?.spd ?? 0)]);
 	if (card.dataset.key !== key) {
 		card.dataset.key = key;
@@ -2686,7 +2748,8 @@ function updateCard(T) {
 		});
 	}
 	const ageEl = card.querySelector(".age");
-	const ageText = age == null ? "" : age < 2 ? "Location updated just now" : `Location updated ${age}s ago`;
+	const behind = `shown ${delayLabel()} behind live`;
+	const ageText = age == null ? "" : age > 20 ? `Last heard ${age}s earlier · ${behind}` : `Replaying · ${behind}`;
 	if (ageEl && ageEl.textContent !== ageText) ageEl.textContent = ageText;
 }
 const WAKE = { A1: "light", A2: "small", A3: "medium", A4: "high-vortex", A5: "heavy", A7: "helicopter" };
@@ -2741,7 +2804,16 @@ let follow = null;
 
 let lastInput = 0;
 let userMoved = false;
-for (const ev of ["pointerdown", "wheel"]) live.addEventListener(ev, () => (userMoved = true), { passive: true });
+for (const ev of ["pointerdown", "wheel"])
+	live.addEventListener(
+		ev,
+		() => {
+			userMoved = true;
+			homing = null; // the user takes over
+		},
+		{ passive: true },
+	);
+$("#home").addEventListener("click", goHome);
 window.addEventListener("resize", () => {
 	requestAnimationFrame(() => A && !userMoved && !descent && fitAirport()); // after resize() updates W, H
 });
@@ -2750,6 +2822,7 @@ function markMoved() {
 	lastInput = performance.now();
 }
 let Z_MIN = 0.06;
+let FIT_Z = 0; // zoom that frames the whole airport
 const Z_MAX = 12; // close enough to read an airline's livery
 function zoomAt(sx, sy, factor) {
 	const [wx, wy] = toWorld(sx, sy);
@@ -2764,6 +2837,21 @@ function zoomAt(sx, sy, factor) {
  * keeps gliding and slows down, as on a phone map. */
 let zoomGoal = null; // { z, sx, sy }
 let glide = null; // { vx, vy } in screen px per ms
+let homing = null; // animated return to the whole-airport view
+
+/** Fly back to the view of the whole airport. */
+function goHome() {
+	const [x0, y0, z0] = [cam.x, cam.y, cam.z];
+	fitAirport();
+	const [x1, y1, z1] = [cam.x, cam.y, cam.z];
+	[cam.x, cam.y, cam.z] = [x0, y0, z0];
+	follow = null;
+	glide = null;
+	zoomGoal = null;
+	homing = reduceMotion ? null : { t0: performance.now(), x0, y0, z0, x1, y1, z1 };
+	if (!homing) [cam.x, cam.y, cam.z] = [x1, y1, z1];
+	markMoved();
+}
 let dragVel = { vx: 0, vy: 0, t: 0 };
 function zoomSmooth(sx, sy, factor) {
 	const from = zoomGoal ? zoomGoal.z : cam.z;
@@ -2791,6 +2879,16 @@ function stepCamera(now) {
 			zoomAt(zoomGoal.sx, zoomGoal.sy, zoomGoal.z / cam.z);
 			zoomGoal = null;
 		}
+	}
+	if (homing) {
+		// Ease position and zoom together (zoom in log space, so it feels even).
+		const k = Math.min(1, (now - homing.t0) / 650);
+		const e = k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+		cam.x = lerp(homing.x0, homing.x1, e);
+		cam.y = lerp(homing.y0, homing.y1, e);
+		cam.z = homing.z0 * (homing.z1 / homing.z0) ** e;
+		markMoved();
+		if (k >= 1) homing = null;
 	}
 	if (glide) {
 		panScreen(glide.vx * dt, glide.vy * dt);
@@ -2900,14 +2998,7 @@ window.addEventListener("keydown", (e) => {
 	}
 	if (e.key === "+" || e.key === "=") zoomSmooth(W / 2, H / 2, 1.5);
 	if (e.key === "-") zoomSmooth(W / 2, H / 2, 1 / 1.5);
-	if (e.key === "0") {
-		const z0 = cam.z;
-		const [x0, y0] = [cam.x, cam.y];
-		fitAirport();
-		const goal = cam.z;
-		[cam.x, cam.y, cam.z] = [x0, y0, z0];
-		zoomSmooth(W / 2, H / 2, goal / z0);
-	}
+	if (e.key === "0") goHome();
 });
 
 function pick(x, y) {
@@ -2982,8 +3073,9 @@ function fitAirport() {
 	const [wx, wy] = toWorld(W / 2 - dx, H / 2 - dy);
 	cam.x = wx;
 	cam.y = wy;
-	// Zoom out only a little past this framing.
-	Z_MIN = cam.z * 0.75;
+	// Zoom out only a little past this framing: the airport always fills the view.
+	FIT_Z = cam.z;
+	Z_MIN = cam.z * 0.92;
 	baseDirty = true;
 }
 
@@ -3099,7 +3191,11 @@ function drawFog(nowMs) {
 	fctx.putImageData(fogImg, 0, 0);
 }
 
-/** Keep the camera centre over the island. */
+/**
+ * Keep the airport in view. Zoomed out, the centre stays near the middle; the further in you zoom,
+ * the further toward the edge of the airfield you may go. Past the limit the map eases back like
+ * a rubber band rather than stopping dead, and while dragging it resists instead of following.
+ */
 function clampCam() {
 	if (!island) return;
 	const dx = cam.x - island.cx;
@@ -3107,8 +3203,14 @@ function clampCam() {
 	const u = dx * island.ux + dy * island.uy;
 	const v = -dx * island.uy + dy * island.ux;
 	const r = Math.hypot(u / island.a, v / island.b);
-	if (r <= 0.85) return;
-	const f = 0.85 / r;
+	const zoomIn = FIT_Z ? Math.max(0, 1 - FIT_Z / cam.z) : 1;
+	const limit = 0.12 + 0.78 * zoomIn;
+	if (r <= limit) return;
+	const interacting = performance.now() - lastInput < 140;
+	// Dragging: allow a little stretch, then hold. Let go: spring back to the limit.
+	const goal = interacting ? Math.min(r, limit + 0.12) : limit;
+	const k = interacting ? 1 : 0.18;
+	const f = 1 - (1 - goal / r) * k;
 	cam.x = island.cx + (u * f) * island.ux - (v * f) * island.uy;
 	cam.y = island.cy + (u * f) * island.uy + (v * f) * island.ux;
 }

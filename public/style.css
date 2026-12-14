@@ -98,6 +98,26 @@ body {
 	color: var(--muted);
 	margin-top: 3px;
 }
+.brand .full {
+	font-size: 10.5px;
+	margin-top: 2px;
+	white-space: nowrap;
+}
+.brand .full + .full {
+	margin-top: 1px;
+}
+.brand .short {
+	display: none;
+}
+/* Not enough room beside the ticker: the short form. */
+@media (max-width: 1180px) {
+	.brand .full {
+		display: none;
+	}
+	.brand .short {
+		display: inline;
+	}
+}
 #ticker {
 	flex: 1;
 	min-width: 0;
@@ -515,6 +535,33 @@ dd {
 }
 #hint.gone {
 	opacity: 0;
+}
+
+/* Back to the whole airport. */
+#home {
+	position: fixed;
+	right: 14px;
+	bottom: 48px;
+	width: 38px;
+	height: 38px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 10px;
+	color: #f2f2f2;
+	background: rgba(22, 26, 36, 0.72);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+	cursor: pointer;
+	z-index: 5;
+	transition: background 0.15s, transform 0.15s;
+}
+#home:hover {
+	background: rgba(22, 26, 36, 0.88);
+}
+#home:active {
+	transform: scale(0.94);
 }
 
 /* ---- Small screens ------------------------------------------------------------------------ */

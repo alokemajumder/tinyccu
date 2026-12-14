@@ -169,6 +169,10 @@ function stripEmpty<T extends object>(o: T): Partial<T> {
 const ARP = { lat: 22.65389, lon: 88.44667 }; // VECC ARP, AAI eAIP AD 2.2
 const RADIUS_NM = 40;
 const POLL_MS = 2000;
+/** Pages draw traffic this far behind live (see public/app.js); history covers it with room to spare. */
+const HISTORY_MS = 180_000;
+/** Keep polling this long after the last viewer, so the next one gets a full replay buffer. */
+const WARM_MS = 10 * 60_000;
 const M_PER_DEG_LAT = 110_574;
 const M_PER_DEG_LON = 111_320 * Math.cos((ARP.lat * Math.PI) / 180);
 const UA = "TinyCCU/0.1 (+https://tinyccu.com)";
@@ -332,11 +336,20 @@ export class Radar extends DurableObject<Env> {
 	private health: Record<string, Health> = {};
 	private weatherCache: { at: number; data: unknown } | null = null;
 	private osToken: { token: string; until: number } | null = null;
+	/**
+	 * Recent track of every aircraft, so pages can replay traffic REPLAY_MS behind live and only
+	 * ever move between positions they already know. Sample: [t, x, y, alt, track, speed, ground].
+	 */
+	private history = new Map<string, { info: Plane; s: number[][] }>();
+	private lastViewer = 0;
 
 	async fetch(req: Request): Promise<Response> {
 		const { pathname } = new URL(req.url);
 		try {
-			if (pathname === "/api/live") return json(await this.live(), 1);
+			if (pathname === "/api/live") {
+				const since = Number(new URL(req.url).searchParams.get("since")) || 0;
+				return json(await this.live(since), 1);
+			}
 			if (pathname === "/api/weather") return json(await this.weather(), 120);
 			if (pathname === "/api/health") {
 				const enrichers: Record<string, unknown> = {};
@@ -413,14 +426,69 @@ export class Radar extends DurableObject<Env> {
 	}
 
 	/** Poll on demand: the first request after POLL_MS refreshes, everyone else shares the result. */
-	private async live() {
+	private async live(since: number) {
 		const now = Date.now();
+		this.lastViewer = now;
 		this.ctx.waitUntil(this.maybeEnrich());
+		this.ctx.waitUntil(this.keepWarm());
 		if (!this.snapshot || now - this.lastPoll >= POLL_MS) {
 			this.inflight ??= this.poll().finally(() => (this.inflight = null));
 			if (!this.snapshot || now - this.snapshot.now > 30_000) await this.inflight;
 		}
-		return this.snapshot ?? { now, aircraft: [], source: "none" };
+		const snap = this.snapshot ?? { now, aircraft: [], source: "none" };
+		// Positions newer than what this page already has; everything we hold on its first request.
+		const current = new Set(snap.aircraft.map((p) => p.hex));
+		const trails: Record<string, { s: number[][]; info?: Plane }> = {};
+		let oldest = now;
+		for (const [hex, h] of this.history) {
+			if (h.s.length) oldest = Math.min(oldest, h.s[0][0]);
+			const s = since ? h.s.filter((x) => x[0] > since) : h.s;
+			if (!s.length) continue;
+			trails[hex] = current.has(hex) ? { s } : { s, info: h.info };
+		}
+		return { ...snap, now, oldest, trails };
+	}
+
+	/**
+	 * Keep polling for a while after the last viewer leaves, so the replay buffer is already full
+	 * for the next person to arrive. Each source still keeps its own minimum interval.
+	 */
+	private async keepWarm() {
+		if ((await this.ctx.storage.getAlarm()) == null) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+	}
+
+	async alarm() {
+		const now = Date.now();
+		if (now - this.lastViewer > WARM_MS) return; // nobody watching: let the object sleep
+		if (now - this.lastPoll >= POLL_MS) {
+			this.inflight ??= this.poll().finally(() => (this.inflight = null));
+			await this.inflight;
+		}
+		await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+	}
+
+	private record(aircraft: Plane[], at: number) {
+		for (const p of aircraft) {
+			let h = this.history.get(p.hex);
+			if (!h) this.history.set(p.hex, (h = { info: p, s: [] }));
+			h.info = p;
+			const last = h.s[h.s.length - 1];
+			if (last && p.seenAt <= last[0]) continue;
+			h.s.push([
+				Math.round(p.seenAt),
+				Math.round(p.pos[0]),
+				Math.round(p.pos[1]),
+				Math.round(p.alt),
+				Math.round(p.track),
+				Math.round(p.speed),
+				p.ground ? 1 : 0,
+			]);
+		}
+		const cutoff = at - HISTORY_MS;
+		for (const [hex, h] of this.history) {
+			while (h.s.length && h.s[0][0] < cutoff) h.s.shift();
+			if (!h.s.length) this.history.delete(hex);
+		}
 	}
 
 	/**
@@ -454,6 +522,7 @@ export class Radar extends DurableObject<Env> {
 				const board = await this.loadBoard();
 				for (const p of aircraft) enrich(p, board[p.callsign]);
 				const parked = await this.updateParked(aircraft, at);
+				this.record(aircraft, at);
 				this.snapshot = { now: at, aircraft, source: src.name, parked };
 				st.ok++;
 				st.error = undefined;
