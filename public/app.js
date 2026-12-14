@@ -2524,9 +2524,16 @@ function renderWeather() {
 	const rwy = weather.runway ? ` · RWY ${weather.runway} (est.)` : "";
 	el.textContent = REAL
 		? weatherSentence(m, words)
-		: `${Math.round(m.tempC)}°C${words ? ` · ${words}` : ""} · VIS ${visKm} · WIND ${wind}${rwy}`;
+		: retroWeather(m, words, visKm);
 	el.title = m.raw;
 	$("#metar-full").textContent = m.raw;
+}
+/** Compact, for the retro top bar: "18°C · Mist 2.2 km · 350°/4 kt · RWY 01R". The full METAR is the tooltip. */
+function retroWeather(m, words, visKm) {
+	const wind = !m.windKt ? "calm" : `${m.windDir === "VRB" ? "VRB" : `${String(m.windDir).padStart(3, "0")}°`}/${m.windKt}${m.gustKt ? `G${m.gustKt}` : ""} kt`;
+	const vis = visKm.startsWith("10") ? "" : ` ${visKm}`; // only worth saying when it is not clear
+	const sky = words ? `${words.split(",")[0]}${vis}` : vis ? `VIS${vis}` : "";
+	return [`${Math.round(m.tempC)}°C`, sky, wind, weather.runway ? `RWY ${weather.runway}` : ""].filter(Boolean).join(" · ");
 }
 /** "24°, mist, light wind from the north-west." */
 function weatherSentence(m, words) {

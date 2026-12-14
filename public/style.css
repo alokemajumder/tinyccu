@@ -884,11 +884,11 @@ body[data-sky="dusk"] #welcome {
 		font-size: 10px;
 	}
 	#bar nav {
-		gap: 6px;
+		gap: 4px;
 	}
 	#bar nav button {
 		position: relative;
-		width: 38px;
+		width: 36px;
 		height: 34px;
 		padding: 0;
 		justify-content: center;
@@ -917,7 +917,7 @@ body[data-sky="dusk"] #welcome {
 	}
 	#hint {
 		left: 8px;
-		right: 8px;
+		right: 58px; /* clear of the whole-airport button */
 		bottom: 42px;
 		text-align: center;
 		font-size: 10px;
@@ -926,12 +926,20 @@ body[data-sky="dusk"] #welcome {
 		font-size: 11px;
 	}
 }
+@media (max-width: 400px) {
+	#bar nav {
+		gap: 3px;
+	}
+	#bar nav button {
+		width: 33px;
+	}
+}
 @media (max-width: 360px) {
 	.brand span {
 		display: none;
 	}
 	#bar nav button {
-		width: 34px;
+		width: 31px;
 	}
 }
 
@@ -1416,4 +1424,22 @@ html:not(.retro) #live-pill:empty {
 	font-size: 12.5px;
 	background: rgba(255, 255, 255, 0.08);
 	border: 1px solid rgba(255, 255, 255, 0.1);
+}
+/* Phones: the summary sentence has no room in the top bar. */
+@media (max-width: 760px) {
+	#summary {
+		display: none;
+	}
+}
+/* The narrowest phones (320 px): smallest buttons, both styles. */
+@media (max-width: 340px) {
+	html #bar nav {
+		gap: 2px;
+	}
+	html #bar nav button {
+		width: 28px;
+	}
+	html .brand b {
+		font-size: 13px;
+	}
 }
