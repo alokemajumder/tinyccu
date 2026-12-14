@@ -1,0 +1,11 @@
+# Revalidate code and styles on every visit (cheap: ETag 304s), so deploys show up at once.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/*.js
+  Cache-Control: no-cache
+/*.css
+  Cache-Control: no-cache
+/data/*
+  Cache-Control: no-cache

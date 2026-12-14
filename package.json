@@ -1,0 +1,17 @@
+{
+  "name": "tinyccu",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "node scripts/stamp.mjs && wrangler deploy",
+    "check": "tsc --noEmit && node --check public/app.js",
+    "build:airport": "uv run --no-project python scripts/build_airport.py",
+    "types": "wrangler types"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wrangler": "^4.173.1"
+  }
+}

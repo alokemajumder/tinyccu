@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="theme-color" content="#14171d" />
+		<title>Tiny CCU</title>
+		<meta name="description" content="A tiny, live Kolkata airport: real flights land, taxi to their bays and take off through the haze over Dum Dum." />
+		<link rel="canonical" href="https://tinyccu.com/" />
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content="https://tinyccu.com/" />
+		<meta property="og:title" content="Tiny CCU" />
+		<meta property="og:description" content="A tiny, live Kolkata airport: real flights land, taxi to their bays and take off through the haze over Dum Dum." />
+		<meta name="twitter:card" content="summary" />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="preload" href="/data/airport.json" as="fetch" crossorigin />
+		<link rel="stylesheet" href="/style.css?v=mxnksl5e" />
+		<script>
+			// Realistic by default; ?style=retro brings back the blocky look.
+			if (/[?&]style=retro\b/.test(location.search)) {
+				document.documentElement.classList.add("retro");
+				document.write('<link rel="stylesheet" href="/retro.css" />');
+			}
+		</script>
+	</head>
+	<body>
+		<!-- Layers, bottom to top: the map, night over it, airfield lights, haze, then planes and labels. -->
+		<div id="stage">
+			<canvas id="base"></canvas>
+			<div id="night"></div>
+			<canvas id="lights"></canvas>
+			<div id="haze"></div>
+			<canvas id="fog"></canvas>
+			<!-- Tilt-shift: soft focus top and bottom, as when photographing a table-top model. -->
+			<div class="tilt top"></div>
+			<div class="tilt bottom"></div>
+			<canvas id="live" tabindex="-1"></canvas>
+		</div>
+
+		<header id="bar">
+			<div class="brand">
+				<b>TINY&nbsp;CCU</b>
+				<span lang="bn">কলকাতা · VECC</span>
+			</div>
+			<div id="ticker">
+				<span id="phase" title="Light at the airport, from the sun's position"></span>
+				<span id="clock" title="Kolkata time (IST)"></span>
+				<span id="wx">Loading weather…</span>
+			</div>
+			<nav>
+				<button data-page="flights" title="Flights" aria-label="Flights"><i aria-hidden="true">✈</i><span class="lbl">Flights</span><b id="count"></b></button>
+				<button data-page="logbook" title="Your logbook" aria-label="Logbook"><i aria-hidden="true">★</i><span class="lbl">Logbook</span></button>
+				<button data-page="airport" title="About the airport" aria-label="Airport"><i aria-hidden="true">⌂</i><span class="lbl">Airport</span></button>
+				<button data-page="sources" title="Data sources" aria-label="Sources"><i aria-hidden="true">ⓘ</i><span class="lbl">Sources</span></button>
+				<button data-page="contribute" class="give" title="Contribute" aria-label="Contribute"><i aria-hidden="true">♥</i><span class="lbl">Contribute</span></button>
+			</nav>
+		</header>
+
+		<aside id="drawer" hidden>
+			<div class="drawer-head">
+				<h2 id="drawer-title"></h2>
+				<button class="x" id="drawer-close" aria-label="Close">✕</button>
+			</div>
+			<section class="page" id="page-flights" hidden></section>
+			<section class="page" id="page-logbook" hidden></section>
+			<section class="page" id="page-airport" hidden>
+				<p class="lede">
+					Netaji Subhas Chandra Bose International, Dum Dum. The planes here are real, drawn a few seconds behind live.
+				</p>
+				<div id="metar-full" class="metar"></div>
+				<dl>
+					<dt>Runways</dt>
+					<dd>01R/19L 3,633 × 45 m, CAT III both ends · 01L/19R 3,271 × 45 m. Parallel, 006°/186° true.</dd>
+					<dt>Elevation</dt>
+					<dd>20 ft · ARP 22°39′14″N 88°26′48″E</dd>
+					<dt>Terminal</dt>
+					<dd>Integrated Terminal (2013), L-shaped, 233,000 m². Bays 4–61 on Aprons 1–3, 101–115 on Apron 4.</dd>
+					<dt>Radio</dt>
+					<dd>Tower 118.1 · Ground 121.9 · Radar 127.9</dd>
+					<dt>Inside the fence</dt>
+					<dd>A 19th-century mosque stands just north of runway 19R's threshold; that runway was extended south instead.</dd>
+					<dt>Getting here</dt>
+					<dd>Metro Yellow Line to Jai Hind (Airport), India's largest underground station. <span id="metro"></span></dd>
+				</dl>
+				<p class="fine">Layout from the AAI eAIP (AIRAC 09-2026) and OpenStreetMap. Not for navigation.</p>
+			</section>
+			<section class="page" id="page-contribute" hidden></section>
+			<section class="page" id="page-sources" hidden>
+				<p class="lede">A non-commercial, open-source project. Not affiliated with AAI or any airline; not for navigation.</p>
+				<ul class="attrib">
+					<li>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)</li>
+					<li>Runways, thresholds, bays: <a href="https://aim-india.aai.aero/" target="_blank" rel="noopener">AAI eAIP India</a>, AD 2 VECC</li>
+					<li>Aircraft: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL), <a href="https://flyitalyadsb.com" target="_blank" rel="noopener">FlyItalyADSB</a> (CC BY-SA 4.0), <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> and <a href="https://opensky-network.org" target="_blank" rel="noopener">The OpenSky Network</a>, used under their non-commercial terms</li>
+					<li>Ground imagery: Contains modified <a href="https://dataspace.copernicus.eu/" target="_blank" rel="noopener">Copernicus Sentinel</a> data 2026 (scene of 28 January 2026, via the Earth Search open catalogue)</li>
+					<li>Taxiway names, signs and taxi network: <a href="https://gateway.x-plane.com/" target="_blank" rel="noopener">X-Plane Scenery Gateway</a> VECC scenery 103669 by SkyChek (GPL)</li>
+					<li>Routes: <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a> (schedule-based; can be wrong)</li>
+					<li>Weather: <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a> METAR, <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0)</li>
+					<li>Runway in use, metro times and parked aircraft are estimates.</li>
+				</ul>
+				<p class="fine" id="live-source"></p>
+			</section>
+		</aside>
+
+		<aside id="card" hidden></aside>
+		<div id="hint">Drag to pan · scroll or pinch to zoom · tap a plane</div>
+
+		<!-- Movements ticker: what is about to happen at CCU. -->
+		<footer id="ticker-bar"><span class="tag">NEXT</span><div class="track"><div id="flaps"></div></div></footer>
+
+		<div id="welcome" class="open" role="status" aria-label="Loading Tiny CCU">
+			<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+				<symbol id="cloud-shape" viewBox="0 0 200 110">
+					<path d="M20 90 V70 H40 V50 H70 V30 H130 V50 H160 V60 H180 V90 Z" fill="var(--cloud, #fff)"/>
+					<path d="M20 80 H180 V90 H20 Z" fill="var(--cloud-shade, #dfe9f1)"/>
+					<path d="M70 30 H130 V40 H70 Z" fill="#ffffff" opacity="0.7"/>
+				</symbol>
+			</svg>
+			<div class="sky"></div>
+			<div class="clouds">
+				<svg class="cloud" style="--dx:-26.6vw;--dy:42.6vh;--s:1.16;animation-delay:0.0s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:63.8vw;--dy:25.0vh;--s:0.96;animation-delay:-0.26s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:65.6vw;--dy:20.0vh;--s:0.73;animation-delay:-0.52s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:-52.2vw;--dy:18.5vh;--s:0.76;animation-delay:-0.78s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:-71.0vw;--dy:29.2vh;--s:0.79;animation-delay:-1.04s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:12.4vw;--dy:58.2vh;--s:1.36;animation-delay:-1.3s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:-59.2vw;--dy:-24.9vh;--s:1.38;animation-delay:-1.56s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:77.3vw;--dy:18.6vh;--s:0.9;animation-delay:-1.82s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:36.1vw;--dy:36.9vh;--s:0.92;animation-delay:-2.08s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:24.4vw;--dy:-44.2vh;--s:1.11;animation-delay:-2.34s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:-42.5vw;--dy:-40.6vh;--s:1.08;animation-delay:-2.6s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:52.4vw;--dy:17.5vh;--s:0.84;animation-delay:-2.86s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:-28.7vw;--dy:-49.2vh;--s:0.92;animation-delay:-3.12s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+				<svg class="cloud" style="--dx:-58.9vw;--dy:-28.1vh;--s:0.91;animation-delay:-3.38s" viewBox="0 0 200 110" shape-rendering="crispEdges" aria-hidden="true"><use href="#cloud-shape"/></svg>
+			</div>
+			<div class="hud">
+				<div class="horizon"><i></i><b></b><i></i></div>
+				<div class="alt"><span id="hud-alt">12,000</span><small>FT</small></div>
+				<div class="xp"><i></i></div>
+				<p id="hud-msg">Descending into Kolkata…</p>
+			</div>
+		</div>
+
+		<script src="/config.js?v=mxnksl5e"></script>
+		<script type="module" src="/app.js?v=mxnksl5e"></script>
+	</body>
+</html>

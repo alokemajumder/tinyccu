@@ -1,0 +1,395 @@
+/* Retro block style: loaded only with ?style=retro. */
+/* ============================================================================================
+ * Retro block theme: chunky bevelled stone panels, pixel map, hard shadows. Overrides the above.
+ * ========================================================================================== */
+:root {
+	--ink: #1a1a1a;
+	--paper: #c6c6c6;
+	--comic-yellow: #ffd400;
+	--comic-red: #d33c2c;
+	--comic-blue: #3f76e4;
+	--grass: #5d9e33;
+	--px: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+	--comic: var(--px);
+	--hand: var(--px);
+	--pop: 0 0 0 2px var(--ink);
+	--halftone: repeating-conic-gradient(rgba(0, 0, 0, 0.06) 0 25%, transparent 0 50%) 0 0 / 8px 8px;
+	/* A raised block: light top-left edge, dark bottom-right edge, black outline. */
+	--bevel: inset 3px 3px 0 rgba(255, 255, 255, 0.55), inset -3px -3px 0 rgba(0, 0, 0, 0.35), 0 0 0 2px var(--ink);
+	--bevel-in: inset 3px 3px 0 rgba(0, 0, 0, 0.35), inset -3px -3px 0 rgba(255, 255, 255, 0.35), 0 0 0 2px var(--ink);
+}
+body {
+	font-family: var(--px);
+	background: #2b2b2b;
+}
+
+
+#bar {
+	background: #3b3b3b var(--halftone);
+	color: #fff;
+	border-bottom: 0;
+	box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.45), 0 2px 0 var(--ink);
+	text-shadow: 2px 2px 0 #000;
+}
+.brand b {
+	font: 900 18px/1 var(--px);
+	letter-spacing: 0.08em;
+	color: var(--comic-yellow);
+	text-shadow: 2px 2px 0 #5a3d00, 3px 3px 0 #000;
+}
+.brand span {
+	color: #bdbdbd;
+	text-shadow: 1px 1px 0 #000;
+}
+#ticker,
+#wx {
+	color: #e8e8e8;
+	font-family: var(--px);
+}
+#clock {
+	color: var(--ink);
+	background: var(--comic-yellow);
+	padding: 3px 7px;
+	text-shadow: none;
+	box-shadow: var(--bevel);
+}
+#phase {
+	color: #ffe680;
+}
+body[data-sky="night"] #phase {
+	color: #9fc0ff;
+}
+body[data-sky="dawn"] #phase,
+body[data-sky="dusk"] #phase {
+	color: #ffab8a;
+}
+#bar nav button {
+	background: #8b8b8b;
+	color: #fff;
+	border: 0;
+	border-radius: 0;
+	font: 700 12px/1 var(--px);
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+	text-shadow: 2px 2px 0 #3f3f3f;
+	box-shadow: var(--bevel);
+	padding: 9px 12px;
+}
+#bar nav button:hover {
+	background: #7e9ad6;
+}
+#bar nav button:active,
+#bar nav button[aria-pressed="true"] {
+	background: #6f6f6f;
+	color: var(--comic-yellow);
+	box-shadow: var(--bevel-in);
+}
+#bar nav button b,
+#bar nav button[aria-pressed="true"] b {
+	background: #1a1a1a;
+	color: var(--comic-yellow);
+	border-radius: 0;
+	text-shadow: none;
+}
+#bar nav button.give {
+	background: var(--grass);
+}
+#bar nav button.give:hover {
+	background: #6fb63f;
+}
+
+/* Panels are stone inventory screens. */
+#drawer {
+	background: var(--paper);
+	color: var(--ink);
+	border-left: 0;
+	box-shadow: inset 4px 4px 0 #fff, inset -4px -4px 0 #555, 0 0 0 3px var(--ink);
+}
+.drawer-head {
+	background: #4a4a4a;
+	border-bottom: 3px solid var(--ink);
+	box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.3);
+}
+.drawer-head h2 {
+	font: 900 14px/1 var(--px);
+	text-transform: uppercase;
+	letter-spacing: 0.1em;
+	color: #fff;
+	text-shadow: 2px 2px 0 #000;
+}
+.x {
+	color: #fff;
+	background: var(--comic-red);
+	border: 0;
+	border-radius: 0;
+	width: 28px;
+	height: 28px;
+	text-shadow: 1px 1px 0 #000;
+	box-shadow: var(--bevel);
+}
+.page h3 {
+	font: 900 12px/1 var(--px);
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+	color: #3f3f3f;
+}
+.lede,
+.attrib,
+dd {
+	color: #2e2e2e;
+}
+.fine,
+.empty {
+	color: #555;
+	font-family: var(--px);
+}
+dt {
+	color: #8a3324;
+	font-family: var(--px);
+}
+.metar,
+code {
+	background: #8b8b8b;
+	color: #fff;
+	border: 0;
+	border-radius: 0;
+	text-shadow: 1px 1px 0 #000;
+	box-shadow: var(--bevel-in);
+}
+code {
+	box-shadow: none;
+	padding: 1px 4px;
+}
+a {
+	color: #234fa8;
+}
+.row {
+	border-bottom: 2px solid #a8a8a8;
+	font-family: var(--px);
+}
+.row:hover {
+	background: #b5b5b5;
+}
+.row.sel {
+	background: #8b8b8b;
+	box-shadow: var(--bevel-in);
+}
+.row.sel .fl,
+.row.sel .rt {
+	color: #fff;
+}
+.row .tail {
+	border-radius: 0;
+	border: 2px solid var(--ink);
+}
+.row .fl {
+	color: var(--ink);
+}
+.row .rt {
+	color: #2e2e2e;
+}
+.row .rt small {
+	color: #555;
+}
+.row .st {
+	color: #2c6e14;
+	font-weight: 700;
+}
+.row .st.air {
+	color: #234fa8;
+}
+/* Logbook: an inventory grid of slots. */
+.stamp {
+	background: #8b8b8b;
+	border: 0;
+	border-radius: 0;
+	color: #d0d0d0;
+	font-family: var(--px);
+	box-shadow: var(--bevel-in);
+}
+.stamp.got {
+	background: #8b8b8b;
+	color: #fff;
+	text-shadow: 1px 1px 0 #000;
+	box-shadow: var(--bevel-in), inset 0 0 0 5px rgba(255, 212, 0, 0.35);
+}
+.stamp i {
+	border-radius: 0;
+}
+.types span {
+	background: #8b8b8b;
+	color: #fff;
+	border: 0;
+	border-radius: 0;
+	font-family: var(--px);
+	text-shadow: 1px 1px 0 #000;
+	box-shadow: var(--bevel);
+}
+.btn,
+.btn.ghost {
+	background: #8b8b8b;
+	color: #fff;
+	border: 0;
+	border-radius: 0;
+	font: 700 12px/1 var(--px);
+	text-transform: uppercase;
+	text-shadow: 2px 2px 0 #3f3f3f;
+	box-shadow: var(--bevel);
+}
+.btn:hover {
+	background: #7e9ad6;
+}
+.btn {
+	background: var(--grass);
+}
+.upi {
+	color: var(--ink);
+	font-family: var(--px);
+}
+
+/* Flight card: a stone panel with a grass-topped stub. */
+#card {
+	background: var(--paper);
+	border: 0;
+	border-radius: 0;
+	box-shadow: inset 4px 4px 0 #fff, inset -4px -4px 0 #555, 0 0 0 3px var(--ink), 6px 6px 0 rgba(0, 0, 0, 0.35);
+	font-family: var(--px);
+}
+#card .top,
+#card .legs span,
+#card .meta,
+#card .stub span,
+#card .src {
+	color: #3f3f3f;
+	font-family: var(--px);
+}
+#card .top b,
+#card .legs b {
+	color: var(--ink);
+	font-family: var(--px);
+}
+#card .legs .plane {
+	color: var(--comic-red);
+}
+#card .stub {
+	background: linear-gradient(var(--grass) 0 10px, #866043 10px);
+	border-left: 3px solid var(--ink);
+	color: #fff;
+}
+#card .stub div,
+#card .stub span {
+	color: #fff;
+	text-shadow: 1px 1px 0 #000;
+	font-family: var(--px);
+}
+#card .stub::before,
+#card .stub::after {
+	display: none;
+}
+#card .close {
+	color: var(--ink);
+}
+#card .strip {
+	border-radius: 0;
+}
+
+#hint {
+	font-family: var(--px);
+	color: #fff;
+	background: rgba(0, 0, 0, 0.6);
+	border: 0;
+	border-radius: 0;
+	text-shadow: 1px 1px 0 #000;
+	box-shadow: 0 0 0 2px var(--ink);
+}
+
+/* Bottom ticker: a hotbar strip. */
+#ticker-bar {
+	background: #3b3b3b;
+	border-top: 0;
+	box-shadow: inset 0 4px 0 rgba(255, 255, 255, 0.12), 0 -2px 0 var(--ink);
+}
+#ticker-bar .tag {
+	background: var(--grass);
+	color: #fff;
+	font: 900 12px/1 var(--px);
+	text-shadow: 2px 2px 0 #2d4f18;
+	border-right: 2px solid var(--ink);
+	box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.35), inset -2px -2px 0 rgba(0, 0, 0, 0.3);
+}
+#flaps .mv {
+	font-family: var(--px);
+	color: #fff;
+}
+#flaps .mv b {
+	background: var(--comic-yellow);
+	color: var(--ink);
+	border: 0;
+	border-radius: 0;
+	box-shadow: 0 0 0 1px var(--ink);
+}
+#flaps .mv .ch {
+	background: #8b8b8b;
+	border: 0;
+	border-radius: 0;
+	color: #fff;
+	text-shadow: 1px 1px 0 #000;
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.4), inset -1px -1px 0 rgba(0, 0, 0, 0.4);
+}
+#flaps .mv em {
+	color: #7dff6b;
+	font-weight: 700;
+	text-shadow: 1px 1px 0 #000;
+}
+
+
+/* Retro HUD in the loader. */
+#welcome .hud {
+	text-shadow: 2px 2px 0 #000;
+}
+#welcome .horizon i {
+	border-radius: 0;
+	border: 0;
+	box-shadow: 0 0 0 2px var(--ink);
+}
+#welcome .horizon b {
+	border-radius: 0;
+	transform: rotate(45deg);
+	width: 18px;
+	height: 18px;
+}
+#welcome .alt {
+	border: 0;
+	border-radius: 0;
+	box-shadow: var(--bevel);
+	font: 900 26px/1 var(--px);
+}
+#welcome .hud p {
+	font: 700 14px/1 var(--px);
+	text-transform: uppercase;
+	letter-spacing: 0.1em;
+}
+#welcome .xp {
+	width: 260px;
+	height: 12px;
+	background: #2b2b2b;
+	box-shadow: 0 0 0 2px var(--ink), inset 0 2px 0 rgba(0, 0, 0, 0.5);
+}
+#welcome .xp i {
+	display: block;
+	height: 100%;
+	width: var(--xp, 0%);
+	background: linear-gradient(#b6ff6b 0 40%, #7ad835 40%);
+	transition: width 0.2s steps(6);
+}
+
+
+/* The world ends in blocky clouds around the airfield. */
+#fog {
+	image-rendering: pixelated;
+	pointer-events: none;
+}
+
+#base {
+	filter: saturate(1.3) contrast(1.06) brightness(1.03);
+}
