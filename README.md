@@ -109,6 +109,8 @@ uv run --no-project python scripts/build_routes.py data/vrs   # see the script f
 2. Put your links in `public/config.js` (GitHub, donation page, UPI ID; empty values are hidden).
 3. `npm run deploy`. It stamps asset URLs so visitors get the new version straight away, then runs `wrangler deploy`. The poller picks up new code immediately (`code_update_strategy: immediate`).
 
+4. Optional, for ground traffic: run the [relay](relay/README.md) somewhere outside Cloudflare: Railway's free plan keeps it on around the clock, or a Mac is enough (`sh relay/setup-mac.sh`). adsb.fi and OpenSky see CCU's taxiing and parked aircraft but do not answer Cloudflare, so the relay fetches them and pushes them to the site.
+
 Building for another airport? Most of the work is the data: change `ORIGIN` and the AIP tables in `scripts/build_airport.py`, the bounds in `scripts/fetch_osm.sh` and `scripts/build_ground.py`, and `ARP` in `src/worker.ts`.
 
 ## Contributing
@@ -123,4 +125,4 @@ Tiny CCU is free and has no ads. The only running costs are data APIs. If you wo
 
 The **code** is released under the [MIT licence](LICENSE). The **data** keeps its own terms, some of them non-commercial; see [DATA-LICENSES.md](DATA-LICENSES.md) before reusing it.
 
-Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL) · Contains modified Copernicus Sentinel data 2026 · AAI eAIP India · X-Plane Scenery Gateway (GPL) · Virtual Radar Server standing data (CC0) · Live positions from adsb.lol (ODbL), FlyItalyADSB (CC BY-SA 4.0), adsb.fi and The OpenSky Network · Aircraft photos from [Planespotters.net](https://www.planespotters.net), © their photographers · Weather from aviationweather.gov and Open-Meteo.
+Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL) · Contains modified Copernicus Sentinel data 2026 · AAI eAIP India · X-Plane Scenery Gateway (GPL) · Virtual Radar Server standing data (CC0) · Live positions from adsb.lol (ODbL), FlyItalyADSB (CC BY-SA 4.0), adsb.fi and The OpenSky Network · Extra routes from [adsbdb.com](https://www.adsbdb.com) · Aircraft photos from [Planespotters.net](https://www.planespotters.net), © their photographers · Weather from aviationweather.gov and Open-Meteo.

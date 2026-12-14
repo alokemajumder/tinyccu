@@ -20,6 +20,11 @@ export interface Env {
 	/** Optional OpenSky OAuth2 client (4,000 credits/day instead of 400 anonymous). */
 	OPENSKY_CLIENT_ID?: string;
 	OPENSKY_CLIENT_SECRET?: string;
+	/**
+	 * Shared secret for relay/relay.mjs, which runs outside Cloudflare (adsb.fi and OpenSky do not
+	 * answer Cloudflare) and pushes CCU's traffic, ground included, to POST /api/ingest.
+	 */
+	RELAY_TOKEN?: string;
 	/** The same OpenSky client under the names OpenSky's own credentials file uses. */
 	clientId?: string;
 	clientSecret?: string;
@@ -176,6 +181,8 @@ const POLL_MS = 2000;
 const HISTORY_MS = 180_000;
 /** Keep polling this long after the last viewer, so the next one gets a full replay buffer. */
 const WARM_MS = 10 * 60_000;
+/** Relay data younger than this replaces polling; older, the usual sources take over again. */
+const RELAY_FRESH_MS = 15_000;
 const M_PER_DEG_LAT = 110_574;
 const M_PER_DEG_LON = 111_320 * Math.cos((ARP.lat * Math.PI) / 180);
 const UA = "TinyCCU/0.1 (+https://tinyccu.com)";
@@ -362,6 +369,7 @@ export class Radar extends DurableObject<Env> {
 				const since = Number(new URL(req.url).searchParams.get("since")) || 0;
 				return json(await this.live(since), 1);
 			}
+			if (pathname === "/api/ingest" && req.method === "POST") return await this.ingest(req);
 			if (pathname === "/api/weather") return json(await this.weather(), 120);
 			if (pathname === "/api/health") {
 				const enrichers: Record<string, unknown> = {};
@@ -386,6 +394,7 @@ export class Radar extends DurableObject<Env> {
 			failures: this.failures,
 			source: this.snapshot?.source,
 			aircraft: this.snapshot?.aircraft.length ?? 0,
+			relay: this.health.relay ? { ...this.health.relay, fresh: Date.now() - this.relayAt < RELAY_FRESH_MS } : { configured: !!this.env.RELAY_TOKEN },
 			sources: SOURCES.map((s) => ({
 				name: s.name,
 				enabled: s.enabled(this.env),
@@ -508,8 +517,47 @@ export class Radar extends DurableObject<Env> {
 	 * keeps its own minimum interval and cooldown (long after a 429/403), so together we refresh
 	 * every POLL_MS while no single free feed is asked more often than its terms allow.
 	 */
+	/** When the relay last delivered; while it is fresh it is the only source. */
+	private relayAt = 0;
+
+	/**
+	 * Traffic pushed by the relay: { source, ac: [readsb aircraft] }. Same pipeline as a poll, so
+	 * the page cannot tell the difference except by the source name. Answers whether anyone is
+	 * watching, so the relay can slow down when nobody is.
+	 */
+	private async ingest(req: Request) {
+		const token = this.env.RELAY_TOKEN;
+		const given = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+		const enc = new TextEncoder();
+		const a = enc.encode(given);
+		const b = enc.encode(token ?? "");
+		if (!token || a.byteLength !== b.byteLength || !crypto.subtle.timingSafeEqual(a, b)) return json({ error: "unauthorized" }, 0, 401);
+		if (Number(req.headers.get("content-length") ?? 0) > 1_000_000) return json({ error: "too large" }, 0, 413);
+		const body = (await req.json()) as { source?: string; ac?: unknown[] };
+		if (!Array.isArray(body.ac) || body.ac.length > 3000) return json({ error: "bad body" }, 0, 400);
+		const at = Date.now();
+		const name = `${String(body.source ?? "relay").replace(/[^\w. -]/g, "").slice(0, 30)} (relay)`;
+		const aircraft = readsb(body, at).filter((p): p is Plane => !!p && Math.hypot(p.pos[0], p.pos[1]) < RADIUS_NM * 1852);
+		const board = await this.loadBoard();
+		for (const p of aircraft) enrich(p, board[p.callsign]);
+		lookUpRoutes(aircraft);
+		const parked = await this.updateParked(aircraft, at);
+		this.record(aircraft, at);
+		this.snapshot = { now: at, aircraft, source: name, parked };
+		this.relayAt = at;
+		this.lastPoll = at;
+		this.failures = 0;
+		const h = (this.health.relay ??= { last: 0, until: 0, ok: 0, fail: 0, status: 0 });
+		h.last = at;
+		h.ok++;
+		h.status = 200;
+		return json({ ok: true, aircraft: aircraft.length, watching: at - this.lastViewer < WARM_MS }, 0);
+	}
+
 	private async poll() {
 		this.lastPoll = Date.now();
+		// The relay is pushing fresh traffic: no need to ask anyone else.
+		if (Date.now() - this.relayAt < RELAY_FRESH_MS) return;
 		for (let k = 0; k < SOURCES.length; k++) {
 			const i = (this.cursor + k) % SOURCES.length;
 			const src = SOURCES[i];
@@ -534,6 +582,7 @@ export class Radar extends DurableObject<Env> {
 				const aircraft = src.parse(await res.json(), at).filter((p): p is Plane => p !== null);
 				const board = await this.loadBoard();
 				for (const p of aircraft) enrich(p, board[p.callsign]);
+		lookUpRoutes(aircraft);
 				const parked = await this.updateParked(aircraft, at);
 				this.record(aircraft, at);
 				this.snapshot = { now: at, aircraft, source: src.name, parked };
@@ -715,6 +764,56 @@ function airportIata(iata: string): Airport {
 	return icao ? airport(icao) : { icao: "", iata, name: iata, city: "", country: "" };
 }
 
+/**
+ * Routes for callsigns the bundled table does not know, from adsbdb.com (free, no key, community
+ * maintained). Looked up one at a time, at most one a second, and remembered: a day for an
+ * answer, six hours for "unknown", so each callsign costs a request or two a day at most.
+ */
+const LOOKED_UP = new Map<string, { route: Route | null; until: number }>();
+const toLookUp = new Set<string>();
+let lookingUp = false;
+
+function lookUpRoutes(aircraft: Plane[]) {
+	const now = Date.now();
+	for (const p of aircraft) {
+		if (p.route || !/^[A-Z]{3}\d/.test(p.callsign) || toLookUp.size > 50) continue;
+		const known = LOOKED_UP.get(p.callsign);
+		if (!known || known.until < now) toLookUp.add(p.callsign);
+	}
+	if (lookingUp || !toLookUp.size) return;
+	lookingUp = true;
+	(async () => {
+		for (const cs of toLookUp) {
+			toLookUp.delete(cs);
+			try {
+				const res = await fetch(`https://api.adsbdb.com/v0/callsign/${cs}`, {
+					headers: { "user-agent": UA, accept: "application/json" },
+					signal: AbortSignal.timeout(6000),
+				});
+				if (res.status === 429) {
+					await new Promise((r) => setTimeout(r, 60_000));
+					continue;
+				}
+				const j = (await res.json()) as { response?: { flightroute?: { origin?: AdsbdbAirport; destination?: AdsbdbAirport } } | string };
+				const fr = typeof j.response === "object" ? j.response.flightroute : undefined;
+				const route = fr?.origin && fr.destination ? { from: fromAdsbdb(fr.origin), to: fromAdsbdb(fr.destination) } : null;
+				LOOKED_UP.set(cs, { route, until: Date.now() + (route ? 24 : 6) * 3600_000 });
+			} catch (err) {
+				console.warn("adsbdb", cs, String(err));
+			}
+			await new Promise((r) => setTimeout(r, 1100));
+		}
+	})().finally(() => (lookingUp = false));
+}
+
+type AdsbdbAirport = { icao_code?: string; iata_code?: string; name?: string; municipality?: string; country_name?: string };
+function fromAdsbdb(a: AdsbdbAirport): Airport {
+	const icao = a.icao_code ?? "";
+	// Prefer our own table's names (shorter, consistent), else adsbdb's.
+	if (R.airports[icao]) return airport(icao);
+	return { icao, iata: a.iata_code ?? "", name: a.name ?? icao, city: a.municipality ?? "", country: a.country_name ?? "" };
+}
+
 function enrich(p: Plane, live?: BoardEntry) {
 	const op = /^[A-Z]{3}(?=\d)/.exec(p.callsign)?.[0];
 	if (op) {
@@ -733,6 +832,7 @@ function enrich(p: Plane, live?: BoardEntry) {
 			if (k > 0 && k < codes.length - 1 && p.climb > 300) p.route = { from: airport(codes[k]), to: airport(codes[k + 1]) };
 		}
 	}
+	if (!p.route) p.route = LOOKED_UP.get(p.callsign)?.route ?? undefined;
 	// Today's real data (AirLabs / FR24 / aviationstack) beats schedule-derived guesses.
 	if (live?.from && live.to) p.route = { from: airportIata(live.from), to: airportIata(live.to) };
 	if (live) {

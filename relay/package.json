@@ -1,0 +1,8 @@
+{
+	"name": "tinyccu-relay",
+	"private": true,
+	"type": "module",
+	"description": "Pushes CCU traffic from adsb.fi and OpenSky to Tiny CCU, from outside Cloudflare.",
+	"engines": { "node": ">=18" },
+	"scripts": { "start": "node relay.mjs" }
+}
