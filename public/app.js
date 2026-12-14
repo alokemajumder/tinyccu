@@ -8,7 +8,13 @@ const ARP = { lat: 22.65389, lon: 88.44667 };
 const ROT = (-96 * Math.PI) / 180; // runway heading 006° → pointing left; west (terminal) → down
 const TILT = 0.78;
 const HEIGHT_K = 0.62; // screen pixels per metre of height, per unit zoom
-const DELAY_MS = 9000; // draw this far behind live so there are samples on both sides (feeds refresh every 2–6 s)
+// Traffic is replayed this far behind live: every aircraft then only moves between positions we
+// already know, so nothing is guessed ahead and nothing jumps. The server keeps the history.
+const REPLAY_MS = 120_000;
+const MIN_DELAY_MS = 9000; // when the server has little history yet (it was idle), start here
+let delayMs = null; // current delay; grows to REPLAY_MS by playing slightly slow
+let playT = null; // the moment being shown (server clock, ms)
+let playAt = 0; // performance.now() of the last playT step
 const POLL_MS = 2000;
 const KT = 0.514444; // m/s per knot
 const FT = 0.3048;
@@ -1391,6 +1397,70 @@ function drawLights() {
 	}
 }
 
+/**
+ * Sequenced flashing lights ("the rabbit"): a bright flash runs along each approach-light line
+ * toward the runway, twice a second, from dusk to dawn and in poor visibility.
+ */
+let approachLines = null;
+function buildApproachLines() {
+	approachLines = [];
+	const als = A.lights.filter((l) => l.kind === "als");
+	for (const t of A.thresholds) {
+		// The runway this threshold belongs to, and the direction out along the approach.
+		let best = null;
+		for (const rw of A.runways)
+			for (const [near, far] of [[rw.line[0], rw.line[1]], [rw.line[1], rw.line[0]]]) {
+				const d = Math.hypot(near[0] - t.at[0], near[1] - t.at[1]);
+				if (!best || d < best.d) best = { d, near, far };
+			}
+		if (!best) continue;
+		const L = Math.hypot(best.near[0] - best.far[0], best.near[1] - best.far[1]);
+		const ux = (best.near[0] - best.far[0]) / L;
+		const uy = (best.near[1] - best.far[1]) / L;
+		const pts = [];
+		for (const l of als) {
+			const dx = l.at[0] - t.at[0];
+			const dy = l.at[1] - t.at[1];
+			const along = dx * ux + dy * uy;
+			const across = Math.abs(-dx * uy + dy * ux);
+			if (along > 20 && along < 1100 && across < 12) pts.push({ at: l.at, along });
+		}
+		if (pts.length < 4) continue; // no approach lighting on this end
+		pts.sort((a, b) => b.along - a.along); // far to near: the flash runs toward the runway
+		approachLines.push({ ref: t.ref, pts, phase: Math.random() });
+	}
+}
+function drawApproachFlash(nowMs) {
+	const night = currentSky?.night ?? 0;
+	const lowVis = hazeAmount() > 0.25;
+	if (night < 0.35 && !lowVis) return;
+	approachLines ?? buildApproachLines();
+	const r = Math.max(2, 3.2 * Math.sqrt(cam.z));
+	const strength = Math.min(1, Math.max(night, lowVis ? 0.8 : 0));
+	ctx.save();
+	ctx.globalCompositeOperation = "lighter";
+	for (const line of approachLines) {
+		// One run takes 0.35 s of each 0.5 s cycle; each light glows for a moment as it passes.
+		const k = (((nowMs / 500 + line.phase) % 1) / 0.7);
+		if (k > 1) continue;
+		const pos = k * (line.pts.length - 1);
+		for (let i = Math.max(0, Math.floor(pos) - 2); i <= Math.min(line.pts.length - 1, Math.ceil(pos)); i++) {
+			const a = Math.max(0, 1 - Math.abs(pos - i) / 1.6) * strength;
+			if (a <= 0.02) continue;
+			const [sx, sy] = toScreen(line.pts[i].at[0], line.pts[i].at[1]);
+			if (sx < -40 || sy < -40 || sx > W + 40 || sy > H + 40) continue;
+			const rr = r * 4.5;
+			const grd = ctx.createRadialGradient(sx, sy, 0, sx, sy, rr);
+			grd.addColorStop(0, `rgba(255,255,255,${a})`);
+			grd.addColorStop(0.18, `rgba(220,235,255,${a * 0.85})`);
+			grd.addColorStop(1, "rgba(160,190,255,0)");
+			ctx.fillStyle = grd;
+			ctx.fillRect(sx - rr, sy - rr, rr * 2, rr * 2);
+		}
+	}
+	ctx.restore();
+}
+
 /** While the camera moves, slide the last base drawing with CSS instead of redrawing it. */
 function placeBase() {
 	if (!baseCam) return;
@@ -1409,47 +1479,80 @@ function placeBase() {
 
 const tracks = new Map(); // hex → { samples: [], info }
 let clockOffset = 0; // server time - local time
+let lastPollOk = 0;
+let lastSampleT = 0; // newest position time received; the next poll asks only for newer ones
 let liveSource = "";
 
 async function poll() {
 	try {
-		const res = await fetch("/api/live", { cache: "no-store" });
+		const res = await fetch(`/api/live${lastSampleT ? `?since=${lastSampleT}` : ""}`, { cache: "no-store" });
 		if (!res.ok) throw new Error(res.status);
 		const j = await res.json();
 		clockOffset = j.now - Date.now();
+		if (delayMs == null) {
+			// First answer: replay as far back as the server's history allows, up to REPLAY_MS.
+			const span = j.oldest ? j.now - j.oldest : 0;
+			delayMs = Math.min(REPLAY_MS, Math.max(MIN_DELAY_MS, span - 4000));
+		}
 		liveSource = j.source;
 		$("#live-source").textContent = `Right now aircraft are coming from ${j.source}.`;
 		const seen = new Set();
+		const now = Date.now() + clockOffset;
+		const trackFor = (p) => {
+			let t = tracks.get(p.hex);
+			if (!t) tracks.set(p.hex, (t = { samples: [], info: p, firstSeen: Date.now() }));
+			return t;
+		};
+		const add = (t, x) => {
+			if (t.parked) {
+				// Back on the air after sitting at a bay: drop the held parked samples from here on.
+				t.parked = false;
+				while (t.samples.length && t.samples[t.samples.length - 1].t >= x[0]) t.samples.pop();
+			}
+			const last = t.samples[t.samples.length - 1];
+			if (last && x[0] <= last.t) return;
+			t.samples.push({ t: x[0], x: x[1], y: x[2], alt: x[3], trk: x[4], spd: x[5], gnd: !!x[6] });
+		};
 		for (const p of j.aircraft) {
 			seen.add(p.hex);
-			let t = tracks.get(p.hex);
-			if (!t) tracks.set(p.hex, (t = { samples: [], info: p, firstSeen: Date.now() }));
-			t.info = p;
-			if (t.parked) {
-				t.parked = false;
-				t.samples = [];
-			}
-			const last = t.samples[t.samples.length - 1];
-			if (!last || p.seenAt > last.t) {
-				t.samples.push({ t: p.seenAt, x: p.pos[0], y: p.pos[1], alt: p.alt, trk: p.track, spd: p.speed, gnd: p.ground });
-				if (t.samples.length > 40) t.samples.shift();
-			}
+			trackFor(p).info = p;
 			noteCollection(p);
 		}
-		const now = Date.now() + clockOffset;
-		// Parked aircraft (transponder off at the bay): one fixed sample, kept fresh.
+		for (const [hex, tr] of Object.entries(j.trails ?? {})) {
+			seen.add(hex);
+			const t = tracks.get(hex) ?? (tr.info ? trackFor(tr.info) : null);
+			if (!t) continue;
+			if (tr.info && !t.info) t.info = tr.info;
+			for (const x of tr.s) {
+				add(t, x);
+				if (x[0] > lastSampleT) lastSampleT = x[0];
+			}
+		}
+		// Keep enough to cover the replay, and no more.
+		for (const [, t] of tracks) {
+			const keep = now - REPLAY_MS - 60_000;
+			while (t.samples.length > 2 && t.samples[1].t < keep) t.samples.shift();
+		}
+		// Parked aircraft (transponder off at the bay): held at the bay. A plane that was just
+		// taxiing keeps its track, so the replay still shows it rolling in before it stops.
 		for (const p of j.parked ?? []) {
 			seen.add(p.hex);
-			let t = tracks.get(p.hex);
-			if (!t) tracks.set(p.hex, (t = { samples: [], info: p, firstSeen: Date.now() }));
+			const t = trackFor(p);
 			t.info = { ...p, ground: true, phase: "ground" };
+			const hold = { t: now, x: p.pos[0], y: p.pos[1], alt: 0, trk: p.track, spd: 0, gnd: true };
+			const last = t.samples[t.samples.length - 1];
+			if (!t.samples.length) t.samples.push({ ...hold, t: now - REPLAY_MS - 60_000 });
+			else if (t.parked && last.spd === 0 && t.samples.length > 1 && t.samples[t.samples.length - 2].spd === 0) t.samples.pop();
+			else if (!t.parked && last) t.samples.push({ ...hold, t: last.t + 1000 }); // stop where it was last heard
 			t.parked = true;
-			t.samples = [{ t: now, x: p.pos[0], y: p.pos[1], alt: 0, trk: p.track, spd: 0, gnd: true }];
+			t.samples.push(hold);
 		}
+		const shown = now - (delayMs ?? MIN_DELAY_MS);
 		for (const [hex, t] of tracks) {
 			const last = t.samples[t.samples.length - 1];
-			if (!seen.has(hex) && (!last || now - last.t > 90_000)) tracks.delete(hex);
+			if (!seen.has(hex) && (!last || shown - last.t > 60_000)) tracks.delete(hex);
 		}
+		lastPollOk = Date.now();
 		renderList();
 		renderTicker();
 	} catch (err) {
@@ -1457,6 +1560,48 @@ async function poll() {
 	}
 	setTimeout(poll, POLL_MS);
 }
+
+/**
+ * The moment the map shows. It advances with the clock, but while the delay is still short (the
+ * server had just woken up) it runs at 85% speed until it is REPLAY_MS behind; too far behind
+ * (a sleeping tab) it skips forward.
+ */
+function replayTime() {
+	const now = Date.now() + clockOffset;
+	const target = delayMs ?? MIN_DELAY_MS;
+	const p = performance.now();
+	if (playT == null || Math.abs(now - target - playT) > 30_000 && target === REPLAY_MS) playT = now - target;
+	else {
+		const dt = Math.min(p - playAt, 250);
+		playT += dt * (now - playT < REPLAY_MS ? 0.85 : 1);
+		if (now - playT > REPLAY_MS) playT = now - REPLAY_MS; // never further back than that
+		if (delayMs != null) delayMs = Math.min(REPLAY_MS, now - playT);
+	}
+	playAt = p;
+	return playT;
+}
+/**
+ * An aircraft as it was at the moment the map shows, for lists, counts and the ticker, so they
+ * say what you can see rather than what is happening two minutes later. Null if the replay has
+ * not reached it yet (or it has gone).
+ */
+let shownT = null;
+function shownInfo(tr) {
+	const p = tr.info;
+	const T = shownT ?? replayTime();
+	const st = tr.shown ?? stateAt(tr, T);
+	if (!st) return null;
+	let phase = p.phase;
+	if (st.gnd) phase = "ground";
+	else if (phase === "ground") phase = p.route?.from?.icao === "VECC" ? "dep" : "arr"; // airborne at that moment
+	const parkedAt = tr.parked && p.parkedAt && p.parkedAt <= T + 30_000 && st.spd < 1 ? p.parkedAt : undefined;
+	return { ...p, pos: [st.x, st.y], alt: st.alt, ground: !!st.gnd, speed: st.spd, track: st.trk, phase, parkedAt };
+}
+
+const delayLabel = () => {
+	const d = Math.round((delayMs ?? MIN_DELAY_MS) / 1000);
+	return d >= 90 ? `${Math.round(d / 60)} min` : `${d}s`;
+};
 
 const lerp = (a, b, t) => a + (b - a) * t;
 function lerpAngle(a, b, t) {
@@ -1469,6 +1614,7 @@ function stateAt(tr, T) {
 	const s = tr.samples;
 	if (!s.length) return null;
 	let st;
+	if (T < s[0].t - 1500) return null; // not heard yet at the moment being replayed
 	if (T <= s[0].t) st = { ...s[0] };
 	else {
 		let i = s.length - 1;
@@ -1950,13 +2096,14 @@ function frame() {
 	if (descent) stepDescent(nowMs);
 	stepCamera(nowMs);
 	drawFog(nowMs);
-	const moving = interacting || zoomGoal || glide;
+	const moving = interacting || zoomGoal || glide || homing;
 	if (baseDirty && !baseJob && !descent && (!moving || nowMs - lastBaseDraw > 250)) startBaseJob();
 	if (baseJob && !descent) stepBaseJob(moving ? 5 : 9);
 	placeBase();
 
 	// Following a selected aircraft moves the camera smoothly.
-	const T = Date.now() + clockOffset - DELAY_MS;
+	const T = replayTime();
+	shownT = T;
 	if (follow) {
 		const tr = tracks.get(follow);
 		const st = tr && (tr.shown ?? stateAt(tr, T));
@@ -2002,6 +2149,7 @@ function frame() {
 		if (!isVehicle(o.tr.info)) drawGlidePath(o);
 	}
 	drawPuffs(T);
+	drawApproachFlash(nowMs);
 	drawTaxiRoute(T);
 	drawn = [];
 	for (const o of list) {
@@ -2374,9 +2522,22 @@ function renderWeather() {
 		.join(", ");
 	const wind = m.windKt ? `${m.windDir === "VRB" ? "variable" : `${String(m.windDir).padStart(3, "0")}°`} ${m.windKt} kt${m.gustKt ? ` G${m.gustKt}` : ""}` : "calm";
 	const rwy = weather.runway ? ` · RWY ${weather.runway} (est.)` : "";
-	el.textContent = `${Math.round(m.tempC)}°C${words ? ` · ${words}` : ""} · VIS ${visKm} · WIND ${wind}${rwy}`;
+	el.textContent = REAL
+		? weatherSentence(m, words)
+		: `${Math.round(m.tempC)}°C${words ? ` · ${words}` : ""} · VIS ${visKm} · WIND ${wind}${rwy}`;
 	el.title = m.raw;
 	$("#metar-full").textContent = m.raw;
+}
+/** "24°, mist, light wind from the north-west." */
+function weatherSentence(m, words) {
+	const POINTS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+	let wind = "calm";
+	if (m.windKt) {
+		const strength = m.windKt < 8 ? "light" : m.windKt < 16 ? "moderate" : m.windKt < 25 ? "strong" : "very strong";
+		const from = m.windDir === "VRB" ? "variable" : `from the ${POINTS[Math.round(Number(m.windDir) / 45) % 8]}`;
+		wind = `${strength} wind ${from}${m.gustKt ? `, gusting ${m.gustKt} kt` : ""}`;
+	}
+	return `${Math.round(m.tempC)}°, ${(words || "clear").toLowerCase()}, ${wind}.`;
 }
 function hazeVisKm(v) {
 	if (typeof v === "string" && v.includes("+")) return "10+ km";
@@ -2463,8 +2624,8 @@ let tickerKey = "";
 function renderTicker() {
 	const items = [];
 	for (const [, tr] of tracks) {
-		const p = tr.info;
-		if (isVehicle(p) || tr.parked) continue;
+		const p = shownInfo(tr);
+		if (!p || isVehicle(p) || p.parkedAt) continue;
 		const d = Math.hypot(p.pos[0], p.pos[1]);
 		if (p.phase === "arr" && !p.ground) {
 			const eta = p.speed > 60 ? d / (p.speed * KT) / 60 : null;
@@ -2585,6 +2746,8 @@ for (const b of document.querySelectorAll("#bar nav button")) {
 	b.addEventListener("click", () => (openPage === b.dataset.page ? closeDrawer() : openDrawer(b.dataset.page)));
 }
 $("#drawer-close").addEventListener("click", closeDrawer);
+// Realistic style: one panel. Pages open inside it, under the buttons, instead of a side drawer.
+if (REAL) $("#bar").append($("#drawer"));
 
 let hintGone = false;
 function hideHint() {
@@ -2601,12 +2764,14 @@ function escapeHtml(s = "") {
 function renderList() {
 	const groups = { arr: [], dep: [], ground: [], over: [], veh: [] };
 	for (const [, tr] of tracks) {
-		const p = tr.info;
+		const p = shownInfo(tr);
+		if (!p) continue; // not reached yet in the replay
 		if (isVehicle(p)) groups.veh.push(p);
 		else groups[p.phase === "ground" || p.ground ? "ground" : p.phase ?? "over"].push(p);
 	}
 	const total = groups.arr.length + groups.dep.length + groups.ground.length;
 	$("#count").textContent = total ? String(total) : "";
+	renderSummary(groups);
 	if (openPage !== "flights") return;
 	const dist = (p) => Math.hypot(p.pos[0], p.pos[1]);
 	const row = (p) => {
@@ -2622,8 +2787,25 @@ function renderList() {
 		sec("Arrivals", groups.arr) + sec("Departures", groups.dep) + sec("On the ground", groups.ground) + sec("Overhead", groups.over.slice(0, 12)) + sec("Airside vehicles", groups.veh);
 	const el = $("#page-flights");
 	el.innerHTML = html || `<p class="empty">NO TRAFFIC IN RANGE · Kolkata is quiet. Check back in a minute.</p>`;
-	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, drawn ${DELAY_MS / 1000}s behind. Routes are schedule-based unless a live board confirms them.</p>`;
+	el.innerHTML += `<p class="fine">Live via ${escapeHtml(liveSource || "…")}, shown ${delayLabel()} behind real life so movement is smooth. Routes are schedule-based unless a live board confirms them.</p>`;
 	for (const r of el.querySelectorAll(".row")) r.addEventListener("click", () => select(r.dataset.hex, true));
+}
+
+/** One plain sentence about the airport right now, and the live count. */
+function renderSummary(groups) {
+	const parked = groups.ground.filter((p) => p.parkedAt || p.speed <= 3).length;
+	const moving = groups.arr.length + groups.dep.length + groups.ground.length - parked;
+	const rwy = weather?.runway;
+	const parts = [];
+	if (rwy) parts.push(`Runway ${rwy} in use`);
+	parts.push(`${moving} aircraft moving, ${parked} parked`);
+	const text = `${parts.join(" · ")}.`;
+	const el = $("#summary");
+	if (el.textContent !== text) el.textContent = text;
+	const pill = $("#live-pill");
+	const ok = Date.now() - lastPollOk < 30_000;
+	const pillHtml = `<i class="${ok ? "on" : ""}"></i>${ok ? "Live" : "Reconnecting"} · ${moving + parked}`;
+	if (pill.innerHTML !== pillHtml) pill.innerHTML = pillHtml;
 }
 
 function select(hex, fly = false) {
@@ -2633,6 +2815,29 @@ function select(hex, fly = false) {
 	renderList();
 }
 
+let cardDetailsOpen = false;
+
+/* Aircraft photos from Planespotters.net (via /api/photo), with the photographer's credit. */
+const photos = new Map(); // reg or hex → photo, null (none), or "loading"
+function photoHtml(p) {
+	if (isVehicle(p)) return "";
+	const id = p.reg ? `reg=${encodeURIComponent(p.reg)}` : `hex=${p.hex}`;
+	const ph = photos.get(id);
+	if (ph === undefined) {
+		photos.set(id, "loading");
+		fetch(`/api/photo?${id}`)
+			.then((r) => (r.ok ? r.json() : {}))
+			.catch(() => ({}))
+			.then((j) => {
+				photos.set(id, j.thumb ? j : null);
+				$("#card").dataset.key = ""; // draw the card again, now with the photo
+			});
+	}
+	if (ph === "loading") return `<div class="photo loading" aria-hidden="true"></div>`;
+	if (!ph) return "";
+	const ratio = ph.w && ph.h ? ` style="aspect-ratio:${ph.w}/${ph.h}"` : "";
+	return `<figure class="photo"><a href="${escapeHtml(ph.link)}" target="_blank" rel="noopener"${ratio}><img src="${escapeHtml(ph.thumb)}" alt="${escapeHtml(p.reg || "This aircraft")}" loading="lazy" referrerpolicy="no-referrer" /></a><figcaption>Photo © ${escapeHtml(ph.by || "unknown")} · <a href="${escapeHtml(ph.link)}" target="_blank" rel="noopener">Planespotters.net</a></figcaption></figure>`;
+}
 function updateCard(T) {
 	const tr = tracks.get(selected);
 	if (!tr) {
@@ -2640,15 +2845,15 @@ function updateCard(T) {
 		selected = null;
 		return;
 	}
-	const p = tr.info;
+	const p = shownInfo(tr) ?? tr.info; // as at the moment on the map
 	const st = tr.shown ?? stateAt(tr, T);
 	const [tail] = livery(p);
 	const r = p.route;
 	const status = statusSentence(p, st);
 	const card = $("#card");
 	const last = tr.samples[tr.samples.length - 1];
-	const age = last ? Math.max(0, Math.round((Date.now() + clockOffset - last.t) / 1000)) : null;
-	const key = JSON.stringify([p.hex, p.flight, r, p.gate, p.reg, status, Math.round((st?.alt ?? 0) / 100), Math.round(st?.spd ?? 0)]);
+	const age = last ? Math.max(0, Math.round((T - Math.min(T, last.t)) / 1000)) : null;
+	const key = JSON.stringify([p.hex, p.flight, r, p.gate, p.reg, status, Math.round((st?.alt ?? 0) / 100), Math.round(st?.spd ?? 0), follow === p.hex]);
 	if (card.dataset.key !== key) {
 		card.dataset.key = key;
 		const stub = [
@@ -2674,10 +2879,25 @@ function updateCard(T) {
 			<div class="top"><b>${escapeHtml(flightName(p))}</b>${escapeHtml(p.airline?.name || "")}${p.callsign && p.callsign !== flightName(p) ? ` · ${escapeHtml(p.callsign)}` : ""}</div>
 			<div class="legs">${leg(r?.from)}<div class="plane">→</div>${leg(r?.to, "to")}</div>
 			<div class="status"><span>Status</span><p>${escapeHtml(status)}</p><small class="age"></small></div>
-			<dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
-			<div class="src">${p.flight ? "Route and gate from a live schedule." : r ? "Route from published schedules; may differ today." : "No route on file for this callsign."}</div>
+			${photoHtml(p)}
+			<button class="follow${follow === p.hex ? " on" : ""}" type="button" aria-pressed="${follow === p.hex}">${follow === p.hex ? "Following" : "Follow"}</button>
+			<details class="more"${cardDetailsOpen ? " open" : ""}>
+				<summary>Details</summary>
+				<dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
+				<div class="src">${p.flight ? "Route and gate from a live schedule." : r ? "Route from published schedules; may differ today." : "No route on file for this callsign."}</div>
+			</details>
 		</div>
 		<div class="stub">${stub.map(([k, v]) => `<div><span>${k}</span>${escapeHtml(v)}</div>`).join("")}</div>`;
+		card.querySelector(".more").addEventListener("toggle", (e) => (cardDetailsOpen = e.target.open));
+		card.querySelector(".follow").addEventListener("click", () => {
+			follow = follow === p.hex ? null : p.hex;
+			if (follow) {
+				// Zoom in close enough to see it taxi, then track it.
+				const L = dims(p)[0] || 40;
+				const zT = Math.min(Z_MAX, Math.max(cam.z, 120 / L));
+				if (zT > cam.z * 1.05) zoomSmooth(W / 2, H / 2, zT / cam.z);
+			}
+		});
 		card.querySelector(".close").addEventListener("click", () => {
 			selected = null;
 			follow = null;
@@ -2686,7 +2906,7 @@ function updateCard(T) {
 		});
 	}
 	const ageEl = card.querySelector(".age");
-	const ageText = age == null ? "" : age < 2 ? "Location updated just now" : `Location updated ${age}s ago`;
+	const ageText = age == null ? "" : `${delayLabel()} behind real life`;
 	if (ageEl && ageEl.textContent !== ageText) ageEl.textContent = ageText;
 }
 const WAKE = { A1: "light", A2: "small", A3: "medium", A4: "high-vortex", A5: "heavy", A7: "helicopter" };
@@ -2741,7 +2961,16 @@ let follow = null;
 
 let lastInput = 0;
 let userMoved = false;
-for (const ev of ["pointerdown", "wheel"]) live.addEventListener(ev, () => (userMoved = true), { passive: true });
+for (const ev of ["pointerdown", "wheel"])
+	live.addEventListener(
+		ev,
+		() => {
+			userMoved = true;
+			homing = null; // the user takes over
+		},
+		{ passive: true },
+	);
+$("#home").addEventListener("click", goHome);
 window.addEventListener("resize", () => {
 	requestAnimationFrame(() => A && !userMoved && !descent && fitAirport()); // after resize() updates W, H
 });
@@ -2750,6 +2979,7 @@ function markMoved() {
 	lastInput = performance.now();
 }
 let Z_MIN = 0.06;
+let FIT_Z = 0; // zoom that frames the whole airport
 const Z_MAX = 12; // close enough to read an airline's livery
 function zoomAt(sx, sy, factor) {
 	const [wx, wy] = toWorld(sx, sy);
@@ -2764,6 +2994,21 @@ function zoomAt(sx, sy, factor) {
  * keeps gliding and slows down, as on a phone map. */
 let zoomGoal = null; // { z, sx, sy }
 let glide = null; // { vx, vy } in screen px per ms
+let homing = null; // animated return to the whole-airport view
+
+/** Fly back to the view of the whole airport. */
+function goHome() {
+	const [x0, y0, z0] = [cam.x, cam.y, cam.z];
+	fitAirport();
+	const [x1, y1, z1] = [cam.x, cam.y, cam.z];
+	[cam.x, cam.y, cam.z] = [x0, y0, z0];
+	follow = null;
+	glide = null;
+	zoomGoal = null;
+	homing = reduceMotion ? null : { t0: performance.now(), x0, y0, z0, x1, y1, z1 };
+	if (!homing) [cam.x, cam.y, cam.z] = [x1, y1, z1];
+	markMoved();
+}
 let dragVel = { vx: 0, vy: 0, t: 0 };
 function zoomSmooth(sx, sy, factor) {
 	const from = zoomGoal ? zoomGoal.z : cam.z;
@@ -2791,6 +3036,16 @@ function stepCamera(now) {
 			zoomAt(zoomGoal.sx, zoomGoal.sy, zoomGoal.z / cam.z);
 			zoomGoal = null;
 		}
+	}
+	if (homing) {
+		// Ease position and zoom together (zoom in log space, so it feels even).
+		const k = Math.min(1, (now - homing.t0) / 650);
+		const e = k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+		cam.x = lerp(homing.x0, homing.x1, e);
+		cam.y = lerp(homing.y0, homing.y1, e);
+		cam.z = homing.z0 * (homing.z1 / homing.z0) ** e;
+		markMoved();
+		if (k >= 1) homing = null;
 	}
 	if (glide) {
 		panScreen(glide.vx * dt, glide.vy * dt);
@@ -2900,14 +3155,7 @@ window.addEventListener("keydown", (e) => {
 	}
 	if (e.key === "+" || e.key === "=") zoomSmooth(W / 2, H / 2, 1.5);
 	if (e.key === "-") zoomSmooth(W / 2, H / 2, 1 / 1.5);
-	if (e.key === "0") {
-		const z0 = cam.z;
-		const [x0, y0] = [cam.x, cam.y];
-		fitAirport();
-		const goal = cam.z;
-		[cam.x, cam.y, cam.z] = [x0, y0, z0];
-		zoomSmooth(W / 2, H / 2, goal / z0);
-	}
+	if (e.key === "0") goHome();
 });
 
 function pick(x, y) {
@@ -2982,8 +3230,9 @@ function fitAirport() {
 	const [wx, wy] = toWorld(W / 2 - dx, H / 2 - dy);
 	cam.x = wx;
 	cam.y = wy;
-	// Zoom out only a little past this framing.
-	Z_MIN = cam.z * 0.75;
+	// Zoom out only a little past this framing: the airport always fills the view.
+	FIT_Z = cam.z;
+	Z_MIN = cam.z * 0.92;
 	baseDirty = true;
 }
 
@@ -3099,7 +3348,11 @@ function drawFog(nowMs) {
 	fctx.putImageData(fogImg, 0, 0);
 }
 
-/** Keep the camera centre over the island. */
+/**
+ * Keep the airport in view. Zoomed out, the centre stays near the middle; the further in you zoom,
+ * the further toward the edge of the airfield you may go. Past the limit the map eases back like
+ * a rubber band rather than stopping dead, and while dragging it resists instead of following.
+ */
 function clampCam() {
 	if (!island) return;
 	const dx = cam.x - island.cx;
@@ -3107,8 +3360,14 @@ function clampCam() {
 	const u = dx * island.ux + dy * island.uy;
 	const v = -dx * island.uy + dy * island.ux;
 	const r = Math.hypot(u / island.a, v / island.b);
-	if (r <= 0.85) return;
-	const f = 0.85 / r;
+	const zoomIn = FIT_Z ? Math.max(0, 1 - FIT_Z / cam.z) : 1;
+	const limit = 0.12 + 0.78 * zoomIn;
+	if (r <= limit) return;
+	const interacting = performance.now() - lastInput < 140;
+	// Dragging: allow a little stretch, then hold. Let go: spring back to the limit.
+	const goal = interacting ? Math.min(r, limit + 0.12) : limit;
+	const k = interacting ? 1 : 0.18;
+	const f = 1 - (1 - goal / r) * k;
 	cam.x = island.cx + (u * f) * island.ux - (v * f) * island.uy;
 	cam.y = island.cy + (u * f) * island.uy + (v * f) * island.ux;
 }

@@ -169,6 +169,10 @@ function stripEmpty<T extends object>(o: T): Partial<T> {
 const ARP = { lat: 22.65389, lon: 88.44667 }; // VECC ARP, AAI eAIP AD 2.2
 const RADIUS_NM = 40;
 const POLL_MS = 2000;
+/** Pages draw traffic this far behind live (see public/app.js); history covers it with room to spare. */
+const HISTORY_MS = 180_000;
+/** Keep polling this long after the last viewer, so the next one gets a full replay buffer. */
+const WARM_MS = 10 * 60_000;
 const M_PER_DEG_LAT = 110_574;
 const M_PER_DEG_LON = 111_320 * Math.cos((ARP.lat * Math.PI) / 180);
 const UA = "TinyCCU/0.1 (+https://tinyccu.com)";
@@ -304,12 +308,13 @@ function minInterval(src: Source, env: Env) {
  * -------------------------------------------------------------------------------------------- */
 
 export default {
-	async fetch(req: Request, env: Env): Promise<Response> {
+	async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(req.url);
 		if (url.hostname === "www.tinyccu.com") {
 			url.hostname = "tinyccu.com";
 			return Response.redirect(url.toString(), 301);
 		}
+		if (url.pathname === "/api/photo") return photo(url, ctx);
 		if (url.pathname.startsWith("/api/")) {
 			const stub = env.RADAR.get(env.RADAR.idFromName("VECC"));
 			return stub.fetch(req);
@@ -332,11 +337,20 @@ export class Radar extends DurableObject<Env> {
 	private health: Record<string, Health> = {};
 	private weatherCache: { at: number; data: unknown } | null = null;
 	private osToken: { token: string; until: number } | null = null;
+	/**
+	 * Recent track of every aircraft, so pages can replay traffic REPLAY_MS behind live and only
+	 * ever move between positions they already know. Sample: [t, x, y, alt, track, speed, ground].
+	 */
+	private history = new Map<string, { info: Plane; s: number[][] }>();
+	private lastViewer = 0;
 
 	async fetch(req: Request): Promise<Response> {
 		const { pathname } = new URL(req.url);
 		try {
-			if (pathname === "/api/live") return json(await this.live(), 1);
+			if (pathname === "/api/live") {
+				const since = Number(new URL(req.url).searchParams.get("since")) || 0;
+				return json(await this.live(since), 1);
+			}
 			if (pathname === "/api/weather") return json(await this.weather(), 120);
 			if (pathname === "/api/health") {
 				const enrichers: Record<string, unknown> = {};
@@ -413,14 +427,69 @@ export class Radar extends DurableObject<Env> {
 	}
 
 	/** Poll on demand: the first request after POLL_MS refreshes, everyone else shares the result. */
-	private async live() {
+	private async live(since: number) {
 		const now = Date.now();
+		this.lastViewer = now;
 		this.ctx.waitUntil(this.maybeEnrich());
+		this.ctx.waitUntil(this.keepWarm());
 		if (!this.snapshot || now - this.lastPoll >= POLL_MS) {
 			this.inflight ??= this.poll().finally(() => (this.inflight = null));
 			if (!this.snapshot || now - this.snapshot.now > 30_000) await this.inflight;
 		}
-		return this.snapshot ?? { now, aircraft: [], source: "none" };
+		const snap = this.snapshot ?? { now, aircraft: [], source: "none" };
+		// Positions newer than what this page already has; everything we hold on its first request.
+		const current = new Set(snap.aircraft.map((p) => p.hex));
+		const trails: Record<string, { s: number[][]; info?: Plane }> = {};
+		let oldest = now;
+		for (const [hex, h] of this.history) {
+			if (h.s.length) oldest = Math.min(oldest, h.s[0][0]);
+			const s = since ? h.s.filter((x) => x[0] > since) : h.s;
+			if (!s.length) continue;
+			trails[hex] = current.has(hex) ? { s } : { s, info: h.info };
+		}
+		return { ...snap, now, oldest, trails };
+	}
+
+	/**
+	 * Keep polling for a while after the last viewer leaves, so the replay buffer is already full
+	 * for the next person to arrive. Each source still keeps its own minimum interval.
+	 */
+	private async keepWarm() {
+		if ((await this.ctx.storage.getAlarm()) == null) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+	}
+
+	async alarm() {
+		const now = Date.now();
+		if (now - this.lastViewer > WARM_MS) return; // nobody watching: let the object sleep
+		if (now - this.lastPoll >= POLL_MS) {
+			this.inflight ??= this.poll().finally(() => (this.inflight = null));
+			await this.inflight;
+		}
+		await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+	}
+
+	private record(aircraft: Plane[], at: number) {
+		for (const p of aircraft) {
+			let h = this.history.get(p.hex);
+			if (!h) this.history.set(p.hex, (h = { info: p, s: [] }));
+			h.info = p;
+			const last = h.s[h.s.length - 1];
+			if (last && p.seenAt <= last[0]) continue;
+			h.s.push([
+				Math.round(p.seenAt),
+				Math.round(p.pos[0]),
+				Math.round(p.pos[1]),
+				Math.round(p.alt),
+				Math.round(p.track),
+				Math.round(p.speed),
+				p.ground ? 1 : 0,
+			]);
+		}
+		const cutoff = at - HISTORY_MS;
+		for (const [hex, h] of this.history) {
+			while (h.s.length && h.s[0][0] < cutoff) h.s.shift();
+			if (!h.s.length) this.history.delete(hex);
+		}
 	}
 
 	/**
@@ -454,6 +523,7 @@ export class Radar extends DurableObject<Env> {
 				const board = await this.loadBoard();
 				for (const p of aircraft) enrich(p, board[p.callsign]);
 				const parked = await this.updateParked(aircraft, at);
+				this.record(aircraft, at);
 				this.snapshot = { now: at, aircraft, source: src.name, parked };
 				st.ok++;
 				st.error = undefined;
@@ -676,6 +746,40 @@ function runwayInUse(dir?: number | string, kt?: number) {
 	if (typeof dir !== "number" || !kt || kt < 4) return null; // calm or variable: no inference
 	const headwind19 = Math.cos(((dir - 186) * Math.PI) / 180) * kt;
 	return headwind19 >= 0 ? "19L" : "01R";
+}
+
+/**
+ * A photo of one aircraft from Planespotters.net, by registration (or transponder hex). Their
+ * terms: show the photographer's name and link to the photo page. Cached for a day at the edge,
+ * so each aircraft is looked up at most once a day however many people open it.
+ */
+async function photo(url: URL, ctx: ExecutionContext): Promise<Response> {
+	const reg = (url.searchParams.get("reg") ?? "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 10);
+	const hex = (url.searchParams.get("hex") ?? "").toLowerCase().replace(/[^0-9a-f]/g, "").slice(0, 6);
+	if (!reg && !hex) return json({ error: "reg or hex needed" }, 3600, 400);
+	const key = new Request(`https://tinyccu.com/api/photo?${reg ? `reg=${reg}` : `hex=${hex}`}`);
+	const cache = caches.default;
+	const hit = await cache.match(key);
+	if (hit) return hit;
+	let body: { thumb?: string; w?: number; h?: number; link?: string; by?: string } = {};
+	try {
+		const res = await fetch(`https://api.planespotters.net/pub/photos/${reg ? `reg/${reg}` : `hex/${hex}`}`, {
+			headers: { "user-agent": UA, accept: "application/json" },
+			signal: AbortSignal.timeout(5000),
+		});
+		if (res.ok) {
+			const j: any = await res.json();
+			const p = j?.photos?.[0];
+			const t = p?.thumbnail_large ?? p?.thumbnail;
+			if (t?.src && p?.link)
+				body = { thumb: t.src, w: t.size?.width, h: t.size?.height, link: p.link, by: p.photographer };
+		}
+	} catch {
+		return json({}, 300); // try again later; do not cache the failure for long
+	}
+	const out = json(body, 86400);
+	ctx.waitUntil(cache.put(key, out.clone()));
+	return out;
 }
 
 function json(body: unknown, maxAge: number, status = 200) {

@@ -4,17 +4,17 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="theme-color" content="#14171d" />
-		<title>Tiny CCU</title>
-		<meta name="description" content="A tiny, live Kolkata airport: real flights land, taxi to their bays and take off through the haze over Dum Dum." />
+		<title>Tiny CCU · Netaji Subhas Chandra Bose International Airport, Kolkata</title>
+		<meta name="description" content="A tiny, live Netaji Subhas Chandra Bose International Airport (নেতাজি সুভাষচন্দ্র বসু আন্তর্জাতিক বিমানবন্দর), Kolkata: real flights land, taxi to their bays and take off through the haze over Dum Dum." />
 		<link rel="canonical" href="https://tinyccu.com/" />
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content="https://tinyccu.com/" />
 		<meta property="og:title" content="Tiny CCU" />
-		<meta property="og:description" content="A tiny, live Kolkata airport: real flights land, taxi to their bays and take off through the haze over Dum Dum." />
+		<meta property="og:description" content="A tiny, live Netaji Subhas Chandra Bose International Airport (নেতাজি সুভাষচন্দ্র বসু আন্তর্জাতিক বিমানবন্দর), Kolkata: real flights land, taxi to their bays and take off through the haze over Dum Dum." />
 		<meta name="twitter:card" content="summary" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<link rel="preload" href="/data/airport.json" as="fetch" crossorigin />
-		<link rel="stylesheet" href="/style.css?v=mxnl1nl6" />
+		<link rel="stylesheet" href="/style.css?v=mxnly4kp" />
 		<script>
 			// Realistic by default; ?style=retro brings back the blocky look.
 			if (/[?&]style=retro\b/.test(location.search)) {
@@ -40,13 +40,17 @@
 		<header id="bar">
 			<div class="brand">
 				<b>TINY&nbsp;CCU</b>
-				<span lang="bn">কলকাতা · VECC</span>
+				<span class="full">Netaji Subhas Chandra Bose International Airport</span>
+				<span class="full" lang="bn">নেতাজি সুভাষচন্দ্র বসু আন্তর্জাতিক বিমানবন্দর</span>
+				<span class="short" lang="bn">কলকাতা · VECC</span>
 			</div>
 			<div id="ticker">
+				<span id="live-pill" title="Aircraft on the map"></span>
 				<span id="phase" title="Light at the airport, from the sun's position"></span>
 				<span id="clock" title="Kolkata time (IST)"></span>
 				<span id="wx">Loading weather…</span>
 			</div>
+			<p id="summary" aria-live="polite"></p>
 			<nav>
 				<button data-page="flights" title="Flights" aria-label="Flights"><i aria-hidden="true">✈</i><span class="lbl">Flights</span><b id="count"></b></button>
 				<button data-page="logbook" title="Your logbook" aria-label="Logbook"><i aria-hidden="true">★</i><span class="lbl">Logbook</span></button>
@@ -65,7 +69,7 @@
 			<section class="page" id="page-logbook" hidden></section>
 			<section class="page" id="page-airport" hidden>
 				<p class="lede">
-					Netaji Subhas Chandra Bose International, Dum Dum. The planes here are real, drawn a few seconds behind live.
+					Netaji Subhas Chandra Bose International, Dum Dum. The planes here are real, shown two minutes behind real life.
 				</p>
 				<div id="metar-full" class="metar"></div>
 				<dl>
@@ -93,6 +97,7 @@
 					<li>Aircraft: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL), <a href="https://flyitalyadsb.com" target="_blank" rel="noopener">FlyItalyADSB</a> (CC BY-SA 4.0), <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> and <a href="https://opensky-network.org" target="_blank" rel="noopener">The OpenSky Network</a>, used under their non-commercial terms</li>
 					<li>Ground imagery: Contains modified <a href="https://dataspace.copernicus.eu/" target="_blank" rel="noopener">Copernicus Sentinel</a> data 2026 (scene of 28 January 2026, via the Earth Search open catalogue)</li>
 					<li>Taxiway names, signs and taxi network: <a href="https://gateway.x-plane.com/" target="_blank" rel="noopener">X-Plane Scenery Gateway</a> VECC scenery 103669 by SkyChek (GPL)</li>
+					<li>Aircraft photos: <a href="https://www.planespotters.net" target="_blank" rel="noopener">Planespotters.net</a>, credited to each photographer on the flight card</li>
 					<li>Routes: <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a> (schedule-based; can be wrong)</li>
 					<li>Weather: <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a> METAR, <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0)</li>
 					<li>Runway in use, metro times and parked aircraft are estimates.</li>
@@ -103,6 +108,9 @@
 
 		<aside id="card" hidden></aside>
 		<div id="hint">Drag to pan · scroll or pinch to zoom · tap a plane</div>
+		<button id="home" type="button" title="Whole airport (0)" aria-label="Back to the whole airport">
+			<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+		</button>
 
 		<!-- Movements ticker: what is about to happen at CCU. -->
 		<footer id="ticker-bar"><span class="tag">NEXT</span><div class="track"><div id="flaps"></div></div></footer>
@@ -140,7 +148,7 @@
 			</div>
 		</div>
 
-		<script src="/config.js?v=mxnl1nl6"></script>
-		<script type="module" src="/app.js?v=mxnl1nl6"></script>
+		<script src="/config.js?v=mxnly4kp"></script>
+		<script type="module" src="/app.js?v=mxnly4kp"></script>
 	</body>
 </html>

@@ -98,6 +98,26 @@ body {
 	color: var(--muted);
 	margin-top: 3px;
 }
+.brand .full {
+	font-size: 10.5px;
+	margin-top: 2px;
+	white-space: nowrap;
+}
+.brand .full + .full {
+	margin-top: 1px;
+}
+.brand .short {
+	display: none;
+}
+/* Not enough room beside the ticker: the short form. */
+@media (max-width: 1180px) {
+	.brand .full {
+		display: none;
+	}
+	.brand .short {
+		display: inline;
+	}
+}
 #ticker {
 	flex: 1;
 	min-width: 0;
@@ -515,6 +535,33 @@ dd {
 }
 #hint.gone {
 	opacity: 0;
+}
+
+/* Back to the whole airport. */
+#home {
+	position: fixed;
+	right: 14px;
+	bottom: 48px;
+	width: 38px;
+	height: 38px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 10px;
+	color: #f2f2f2;
+	background: rgba(22, 26, 36, 0.72);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+	cursor: pointer;
+	z-index: 5;
+	transition: background 0.15s, transform 0.15s;
+}
+#home:hover {
+	background: rgba(22, 26, 36, 0.88);
+}
+#home:active {
+	transform: scale(0.94);
 }
 
 /* ---- Small screens ------------------------------------------------------------------------ */
@@ -1037,4 +1084,316 @@ html:not(.retro) #card .stub span {
 /* Loader clouds: soft, not blocky. */
 html:not(.retro) #welcome .cloud {
 	filter: blur(7px);
+}
+
+/* ---- Card: Follow and Details (both styles) ---------------------------------------------- */
+#card .follow {
+	display: block;
+	width: 100%;
+	margin: 10px 0 4px;
+	padding: 8px 10px;
+	border: 1px solid transparent;
+	border-radius: 9px;
+	font: 600 13px/1 var(--sans);
+	color: #fff;
+	background: #3b82f6;
+	cursor: pointer;
+	transition: background 0.15s;
+}
+#card .follow:hover {
+	background: #2f6fd8;
+}
+#card .follow.on {
+	color: #3b82f6;
+	background: transparent;
+	border-color: #3b82f6;
+}
+#card .more {
+	margin-top: 6px;
+}
+#card .more summary {
+	display: flex;
+	justify-content: space-between;
+	padding: 6px 0;
+	font: 600 12px/1 var(--sans);
+	cursor: pointer;
+	list-style: none;
+}
+#card .more summary::-webkit-details-marker {
+	display: none;
+}
+#card .more summary::after {
+	content: "+";
+	opacity: 0.6;
+}
+#card .more[open] summary::after {
+	content: "–";
+}
+html.retro #live-pill,
+html.retro #summary {
+	display: none;
+}
+#summary:empty {
+	display: none;
+}
+
+/* ---- Realistic style, wider screens: one panel at the top left, the card at the top right --- */
+@media (min-width: 761px) {
+	html:not(.retro) #bar {
+		top: 12px;
+		left: 12px;
+		right: auto;
+		width: 312px;
+		height: auto;
+		max-height: calc(100vh - 24px);
+		flex-direction: column;
+		align-items: stretch;
+		gap: 10px;
+		padding: 14px;
+		border: 1px solid rgba(255, 255, 255, 0.08);
+		border-radius: 14px;
+		box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
+		overflow: hidden;
+	}
+	html:not(.retro) .brand .full {
+		display: block;
+		white-space: normal;
+	}
+	html:not(.retro) .brand .short {
+		display: none;
+	}
+	html:not(.retro) #ticker {
+		flex: none;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 10px;
+		font: 12px/1.3 var(--sans);
+		white-space: normal;
+		overflow: visible;
+	}
+	html:not(.retro) #wx {
+		flex-basis: 100%;
+		font: 12.5px/1.4 var(--sans);
+		color: #a7afbb;
+		white-space: normal;
+		letter-spacing: 0;
+	}
+	html:not(.retro) #summary {
+		margin: -2px 0 0;
+		font: 13.5px/1.45 var(--sans);
+		color: #eef0f3;
+	}
+	html:not(.retro) #bar nav {
+		display: grid;
+		grid-template-columns: repeat(5, 1fr);
+		gap: 6px;
+		margin: 0;
+	}
+	html:not(.retro) #bar nav {
+		display: flex;
+		flex-wrap: wrap;
+	}
+	html:not(.retro) #bar nav button {
+		justify-content: center;
+		gap: 5px;
+		height: auto;
+		padding: 7px 9px;
+		border-radius: 9px;
+		font: 500 12px/1 var(--sans);
+		letter-spacing: 0;
+		text-transform: none;
+		white-space: nowrap;
+	}
+	html:not(.retro) #bar nav button b {
+		margin: 0;
+	}
+	/* Pages open inside the panel. */
+	html:not(.retro) #drawer {
+		position: static;
+		width: auto;
+		min-height: 0;
+		flex: 1 1 auto;
+		max-height: none;
+		margin: 2px -14px -14px;
+		background: transparent;
+		box-shadow: none;
+		border-top: 1px solid rgba(255, 255, 255, 0.08);
+		animation: none;
+	}
+	html:not(.retro) #ticker-bar {
+		display: none;
+	}
+	html:not(.retro) #hint {
+		bottom: 14px;
+	}
+	html:not(.retro) #home {
+		bottom: 14px;
+	}
+
+	/* The flight card: a dark glass card at the top right. */
+	html:not(.retro) #card {
+		top: 12px;
+		right: 12px;
+		left: auto;
+		bottom: auto;
+		transform: none;
+		width: 340px;
+		max-height: calc(100vh - 24px);
+		overflow: auto;
+		grid-template-columns: 1fr;
+		color: #eef0f3;
+		background: rgba(14, 17, 22, 0.84);
+		-webkit-backdrop-filter: blur(14px) saturate(1.2);
+		backdrop-filter: blur(14px) saturate(1.2);
+		border: 1px solid rgba(255, 255, 255, 0.08);
+		box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
+		animation: drop 0.18s ease-out;
+	}
+	@keyframes drop {
+		from {
+			transform: translateY(-8px);
+			opacity: 0;
+		}
+	}
+	html:not(.retro) #card .main {
+		padding: 14px 16px 10px 20px;
+	}
+	html:not(.retro) #card .top,
+	html:not(.retro) #card .legs span,
+	html:not(.retro) #card .src {
+		color: #9aa3b0;
+	}
+	html:not(.retro) #card .top {
+		font: 12px/1.2 var(--sans);
+		text-transform: none;
+		letter-spacing: 0;
+		flex-wrap: wrap;
+		gap: 4px 8px;
+		padding-right: 18px;
+	}
+	html:not(.retro) #card .top b {
+		color: #eef0f3;
+		font: 650 14px/1.2 var(--sans);
+	}
+	html:not(.retro) #card .legs b {
+		font: 700 26px/1 var(--sans);
+		color: #f6f7f9;
+	}
+	html:not(.retro) #card .status {
+		background: rgba(255, 255, 255, 0.06);
+		color: #eef0f3;
+	}
+	html:not(.retro) #card .status span {
+		color: #9aa3b0;
+	}
+	html:not(.retro) #card .status p {
+		color: #f3f4f6;
+		font-family: var(--sans);
+	}
+	html:not(.retro) #card .status small {
+		color: #86d39a;
+		font-family: var(--sans);
+	}
+	html:not(.retro) #card .main {
+		min-width: 0;
+		overflow: hidden;
+	}
+	html:not(.retro) #card .legs {
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+	}
+	html:not(.retro) #card .legs > div {
+		min-width: 0;
+	}
+	html:not(.retro) #card .legs span {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	html:not(.retro) #card .facts dt {
+		color: #9aa3b0;
+	}
+	html:not(.retro) #card .facts dd {
+		color: #eef0f3;
+	}
+	html:not(.retro) #card .more {
+		border-top: 1px solid rgba(255, 255, 255, 0.08);
+	}
+	html:not(.retro) #card .stub {
+		grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
+		gap: 8px;
+		padding: 10px 16px 12px 20px;
+		background: rgba(255, 255, 255, 0.04);
+		border-top: 1px solid rgba(255, 255, 255, 0.06);
+	}
+	html:not(.retro) #card .stub::before,
+	html:not(.retro) #card .stub::after {
+		display: none;
+	}
+	html:not(.retro) #card .stub div {
+		font: 600 13px/1.2 var(--sans);
+	}
+}
+
+/* Live pill (realistic style, all widths). */
+html:not(.retro) #live-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	font: 600 11.5px/1.4 var(--sans);
+	color: #eef0f3;
+	background: rgba(255, 255, 255, 0.08);
+	border: 1px solid rgba(255, 255, 255, 0.1);
+}
+html:not(.retro) #live-pill:empty {
+	display: none;
+}
+#live-pill i {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: #9aa3b0;
+}
+#live-pill i.on {
+	background: #22c55e;
+	box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
+
+/* Aircraft photo in the card. */
+#card .photo {
+	margin: 8px 0 2px;
+}
+#card .photo > a {
+	display: block;
+	border-radius: 9px;
+	overflow: hidden;
+	background: rgba(127, 127, 127, 0.15);
+}
+#card .photo img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+#card .photo.loading {
+	aspect-ratio: 16 / 9;
+	border-radius: 9px;
+	background: linear-gradient(90deg, rgba(127, 127, 127, 0.12), rgba(127, 127, 127, 0.24), rgba(127, 127, 127, 0.12));
+	background-size: 200% 100%;
+	animation: shimmer 1.2s linear infinite;
+}
+@keyframes shimmer {
+	to {
+		background-position: -200% 0;
+	}
+}
+#card .photo figcaption {
+	margin-top: 4px;
+	font: 10.5px/1.3 var(--sans);
+	color: #9aa3b0;
+}
+#card .photo figcaption a {
+	color: inherit;
 }

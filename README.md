@@ -1,47 +1,55 @@
 # Tiny CCU
 
-**A live, miniature Kolkata airport in your browser.** Every aircraft you see is real: taxiing, lining up, landing and parked at Netaji Subhas Chandra Bose International Airport (CCU / VECC), drawn over satellite imagery and updated every few seconds.
+**A live, miniature Netaji Subhas Chandra Bose International Airport (নেতাজি সুভাষচন্দ্র বসু আন্তর্জাতিক বিমানবন্দর), Kolkata, in your browser.** Every aircraft you see is real: landing, taxiing to its bay, waiting at the holding point and taking off at CCU / VECC, drawn over satellite imagery two minutes behind real life.
 
 **[tinyccu.com](https://tinyccu.com)**
 
-![Tiny CCU by day: both runways, the terminal and aircraft over satellite imagery of Kolkata](docs/day.jpg)
-![Tiny CCU at night: green taxiway centrelines, runway edge lights and apron floodlights](docs/night.jpg)
+![Tiny CCU by day: both runways, the terminal and the taxiways over satellite imagery of Kolkata, with the information panel at the top left](docs/day.jpg)
 
-Tiny CCU is a non-commercial, open-source project in the spirit of [Tiny SFO](https://tinysfo.com) and [Tiny BLR](https://tiny-blr.notacp.workers.dev/). It is built by volunteers and is not affiliated with the Airports Authority of India or any airline. **Not for navigation.**
+![Tiny CCU at night: green taxiway centrelines, runway edge and approach lights, and floodlit aprons](docs/night.jpg)
+
+![A flight card: Air India Express IX 1197 from Delhi, inbound 22 km out and descending, with a photo of the aircraft and a Follow button](docs/card.jpg)
+
+Tiny CCU is a non-commercial, open-source project in the spirit of [Tiny SFO](https://tinysfo.com) and [Tiny BLR](https://tiny-blr.notacp.workers.dev/). It is not affiliated with the Airports Authority of India or any airline. **Not for navigation.**
 
 ## Features
 
-- **Live traffic** from community ADS-B networks, shown a few seconds behind real time so movement is smooth, never jumpy.
-- **The real airfield**: runways and stands from the AAI eAIP, taxiways, aprons and buildings from OpenStreetMap, taxiway names, signs and the taxi network from the X-Plane Scenery Gateway, on a Copernicus Sentinel-2 satellite image.
-- **Tap any aircraft** to follow it and zoom right in. The flight card says what it is doing in plain words ("Taxiing to runway 01R via F1, A and D", "On final for runway 19L · 4.2 km out") with the route, aircraft model and tail number.
-- **Planned taxi routes** drawn along the real taxiway network.
-- **Day, dusk and night**, following the sun over Kolkata: shadows move, and at night the taxiway centrelines, runway edges and apron floodlights come on. Live weather (METAR) adds mist and rain.
-- **Flight board, logbook and split-flap ticker** for arrivals, departures and what is on the ground.
-- **Fast on phones**: no framework, no build step, a single canvas renderer that never blocks a frame.
-- A **retro blocky style** is one URL away: [`?style=retro`](https://tinyccu.com/?style=retro).
+- **Real traffic, smooth motion.** Aircraft are shown two minutes behind real life, so every plane moves only between positions that have already been received: nothing is guessed ahead, and nothing jumps.
+- **The real airfield.** Runways and bays from the AAI eAIP; taxiways, aprons and buildings from OpenStreetMap; taxiway names, signs and the taxi network from the X-Plane Scenery Gateway; all on a Copernicus Sentinel-2 satellite image.
+- **One calm panel.** The airport's name, a live count, one sentence about what is happening ("Runway 01R in use · 5 aircraft moving, 3 parked"), the weather in words, and sections for flights, your logbook, the airport, sources and how to contribute.
+- **Flight cards.** Tap any aircraft, or a row in the flight list, to see where it is from and going, what it is doing in plain words ("Taxiing to the terminal apron via A · 9 kt", "On final for runway 01R · 4 km out"), a photo of the aircraft, and its model, registration and type. **Follow** zooms in and tracks it.
+- **Taxi routes** drawn along the real taxiway network.
+- **Everything in sync.** The flight list, counts and card all describe the same moment the map shows.
+- **Day, dusk and night**, following the sun over Kolkata. At night the taxiway centrelines, runway edges and apron floodlights come on, and the sequenced flashing approach lights run toward each runway. Live weather (METAR) brings mist, fog and rain.
+- **Easy to explore.** Pan and zoom stay around the airfield with a soft, rubber-band edge, and one button (or the 0 key) glides back to the whole airport.
+- **Fast on phones.** No framework, no build step: one canvas renderer that never blocks a frame.
+- A **retro, blocky style** is one URL away: [`?style=retro`](https://tinyccu.com/?style=retro).
 
 ## How it works
 
 ```
-Browser (public/)                Cloudflare Worker (src/worker.ts)
-┌──────────────────────┐  /api/live  ┌───────────────────────────────┐
-│ app.js: canvas map,  │ ──────────▶ │ Radar (one Durable Object)    │
-│ interpolation, cards │  /api/weather│  polls ADS-B sources in turn, │
-│ airport.json, ground │ ◀────────── │  keeps parked aircraft, caches │
-└──────────────────────┘             └───────────────────────────────┘
+Browser (public/)                          Cloudflare Worker (src/worker.ts)
+┌───────────────────────────┐  /api/live   ┌──────────────────────────────────┐
+│ app.js: canvas map,       │ ───────────▶ │ Radar (one Durable Object)       │
+│ 2-minute replay, panel,   │  ?since=…    │  polls ADS-B sources in turn,    │
+│ cards                     │ ◀─────────── │  keeps 3 minutes of positions,   │
+│ airport.json, ground.webp │  /api/photo  │  remembers parked aircraft       │
+└───────────────────────────┘              └──────────────────────────────────┘
 ```
 
-- **One poller for everyone.** A single Durable Object asks the upstream feeds for aircraft near CCU and every visitor reads its cached snapshot, so traffic to the data providers stays flat however many people are watching. Each source has a minimum interval and backs off on errors and rate limits.
-- **Static map data.** `public/data/airport.json` and `ground.webp` are built ahead of time by the scripts in `scripts/` and served as static assets.
-- **Rendering.** The map is drawn once into an off-screen canvas, in small time slices so it never stalls a frame, and moved with CSS while you pan and zoom. Aircraft, labels and effects are drawn every frame on a separate canvas.
+- **One poller for everyone.** A single Durable Object asks the upstream feeds for aircraft near CCU, and every visitor reads its shared result, so requests to the data providers stay flat however many people are watching. Each source has its own minimum interval and backs off on errors and rate limits.
+- **The replay.** The poller keeps the last three minutes of positions for every aircraft. A page first receives all of it, then asks only for newer positions (`?since=`), and draws the map two minutes behind real life. The poller keeps running for ten minutes after the last visitor leaves, so the next visitor's replay is full straight away; after a quiet spell a page starts closer to live and eases back to two minutes.
+- **Static map data.** `public/data/airport.json` and `ground.webp` are built ahead of time by the scripts in `scripts/` and served as static files.
+- **Rendering.** The map is drawn into an off-screen canvas in small time slices, so it never stalls a frame, and moved with CSS while you pan and zoom. Aircraft, lights and effects are drawn every frame on a separate canvas.
 
 ### API
 
 | Endpoint | What it returns |
 |---|---|
-| `GET /api/live` | Aircraft near CCU, with route guesses, phase and parked aircraft |
+| `GET /api/live` | Aircraft near CCU (route guesses, phase), parked aircraft, and recent position history (`trails`). Add `?since=<ms>` for only newer positions |
+| `GET /api/photo?reg=VT-EXD` | A photo of that aircraft from Planespotters.net, with the photographer's name and a link (also `?hex=`) |
 | `GET /api/weather` | Current METAR and conditions |
-| `GET /api/board` | Live departures/arrivals board, when a schedule source is configured |
+| `GET /api/board` | Live departures and arrivals, when a schedule source is configured |
 | `GET /api/health` | Source status, poll counts and errors |
 
 ## Running it locally
@@ -64,9 +72,11 @@ Live data works out of the box: adsb.lol needs no key. Handy URL parameters whil
 | `?wx=clear` / `fog` / `rain` | Preview weather |
 | `?style=retro` | The blocky retro style |
 
+Keyboard: `+` and `-` zoom, `0` goes back to the whole airport, `Esc` closes the card.
+
 ### Optional keys
 
-Every key is optional; without them the site still runs on keyless sources. Set them as Worker secrets (`npx wrangler secret put NAME`), or locally in a `.dev.vars` file (never commit it).
+Every key is optional; without them the site runs on keyless sources. Set them as Worker secrets (`npx wrangler secret put NAME`), or locally in a `.dev.vars` file (never commit it).
 
 | Secret | Source | What it adds |
 |---|---|---|
@@ -92,7 +102,7 @@ uv run --no-project python scripts/build_routes.py data/vrs   # see the script f
 
 1. Change `account_id` and the custom-domain `routes` in `wrangler.jsonc` (or remove `routes` to use a `workers.dev` address).
 2. Put your links in `public/config.js` (GitHub, donation page, UPI ID; empty values are hidden).
-3. `npm run deploy`. It stamps asset URLs so visitors get the new version straight away, then runs `wrangler deploy`.
+3. `npm run deploy`. It stamps asset URLs so visitors get the new version straight away, then runs `wrangler deploy`. The poller picks up new code immediately (`code_update_strategy: immediate`).
 
 Building for another airport? Most of the work is the data: change `ORIGIN` and the AIP tables in `scripts/build_airport.py`, the bounds in `scripts/fetch_osm.sh` and `scripts/build_ground.py`, and `ARP` in `src/worker.ts`.
 
@@ -102,10 +112,10 @@ Contributions are welcome, from fixing a taxiway name to new features. See [CONT
 
 ## Support
 
-Tiny CCU is free and has no ads. The only running costs are data APIs. If you would like to help with them, see the **Contribute** page on the site.
+Tiny CCU is free and has no ads. The only running costs are data APIs. If you would like to help with them, see the **Contribute** section on the site.
 
 ## Licence and credits
 
 The **code** is released under the [MIT licence](LICENSE). The **data** keeps its own terms, some of them non-commercial; see [DATA-LICENSES.md](DATA-LICENSES.md) before reusing it.
 
-Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL) · Contains modified Copernicus Sentinel data 2026 · AAI eAIP India · X-Plane Scenery Gateway (GPL) · Virtual Radar Server standing data (CC0) · Live positions from adsb.lol (ODbL), FlyItalyADSB (CC BY-SA 4.0), adsb.fi and The OpenSky Network · Weather from aviationweather.gov and Open-Meteo.
+Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL) · Contains modified Copernicus Sentinel data 2026 · AAI eAIP India · X-Plane Scenery Gateway (GPL) · Virtual Radar Server standing data (CC0) · Live positions from adsb.lol (ODbL), FlyItalyADSB (CC BY-SA 4.0), adsb.fi and The OpenSky Network · Aircraft photos from [Planespotters.net](https://www.planespotters.net), © their photographers · Weather from aviationweather.gov and Open-Meteo.

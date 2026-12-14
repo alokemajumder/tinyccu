@@ -13,7 +13,9 @@
     "run_worker_first": ["/api/*"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "RADAR", "class_name": "Radar" }]
+    "bindings": [{ "name": "RADAR", "class_name": "Radar" }],
+    // The poller holds nothing that cannot be rebuilt in seconds: take new code at once on deploy.
+    "code_update_strategy": { "mode": "immediate" }
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Radar"] }],
   "observability": { "enabled": true },

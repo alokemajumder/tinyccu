@@ -12,6 +12,7 @@ these sources yourself.
 | Ground imagery (`public/data/ground.webp`, built by `scripts/build_ground.py`) | Copernicus Sentinel-2 L2A true-colour image, 28 Jan 2026, tile 45QXF | Copernicus data licence: free and open; credit "Contains modified Copernicus Sentinel data 2026" |
 | Taxi network, taxiway names, signs, service roads (`data/xplane/VECC.dat` → `airport.json`) | X-Plane Scenery Gateway, VECC scenery 103669 by SkyChek | GPL v2 or later: the converted data in `airport.json` stays GPL |
 | Routes (`src/routes.json`) | VRS standing data | CC0 |
+| Aircraft photos (flight card) | Planespotters.net public photo API | Shown as thumbnails linked to the photo page, with the photographer's name; copyright stays with each photographer |
 | Live aircraft | adsb.lol | ODbL; attribution required |
 | Live aircraft | FlyItalyADSB | CC BY-SA 4.0; attribution required; API key |
 | Live aircraft | adsb.fi | Non-commercial use only; attribution required |
