@@ -518,6 +518,7 @@ html.retro .legend {
 }
 /* The side drawer covers the map buttons' corner: hide them while it is open. */
 html.retro body:has(#drawer:not([hidden])) #tilt,
-html.retro body:has(#drawer:not([hidden])) #home {
+html.retro body:has(#drawer:not([hidden])) #home,
+html.retro body:has(#drawer:not([hidden])) #watch {
 	display: none;
 }

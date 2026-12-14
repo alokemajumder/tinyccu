@@ -602,7 +602,8 @@ dd {
 	background: linear-gradient(to bottom, var(--horizon, rgb(214, 226, 236)) 0%, var(--horizon, rgb(214, 226, 236)) 6%, transparent 48%);
 }
 #home,
-#tilt {
+#tilt,
+#watch {
 	position: fixed;
 	right: 14px;
 	bottom: 48px;
@@ -622,15 +623,23 @@ dd {
 	transition: background 0.15s, transform 0.15s;
 }
 #home:hover,
-#tilt:hover {
+#tilt:hover,
+#watch:hover {
 	background: rgba(22, 26, 36, 0.88);
 }
 #home:active,
-#tilt:active {
+#tilt:active,
+#watch:active {
 	transform: scale(0.94);
 }
 #tilt {
 	bottom: 94px;
+}
+#watch {
+	bottom: 140px;
+}
+#watch[aria-pressed="true"] {
+	background: #e5484d;
 }
 
 /* ---- Small screens ------------------------------------------------------------------------ */
@@ -1312,6 +1321,9 @@ html.retro #summary {
 	html:not(.retro) #tilt {
 		bottom: 60px;
 	}
+	html:not(.retro) #watch {
+		bottom: 106px;
+	}
 
 	/* The flight card: a dark glass card at the top right. */
 	html:not(.retro) #card {
@@ -1613,7 +1625,149 @@ html:not(.retro) #live-pill:empty {
 	body:has(#drawer:not([hidden])) #home,
 	body:has(#card:not([hidden])) #mstat,
 	body:has(#card:not([hidden])) #tilt,
-	body:has(#card:not([hidden])) #home {
+	body:has(#card:not([hidden])) #home,
+	body:has(#drawer:not([hidden])) #watch,
+	body:has(#card:not([hidden])) #watch {
 		display: none;
+	}
+}
+
+/* ---- Autopilot: the map becomes a broadcast. Chrome steps aside; a lower third names the shot. */
+body.autopilot #bar,
+body.autopilot #card,
+body.autopilot #drawer,
+body.autopilot #mstat,
+body.autopilot #hint,
+body.autopilot #home,
+body.autopilot #tilt,
+body.autopilot #watch {
+	display: none !important;
+}
+#onair[hidden] {
+	display: none;
+}
+#onair .oa-badge {
+	position: fixed;
+	top: 14px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 12px 7px 10px;
+	border-radius: 999px;
+	background: rgba(14, 17, 22, 0.82);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	color: #fff;
+	font: 700 11px/1 var(--sans);
+	letter-spacing: 0.12em;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+#onair .oa-badge i {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #e5484d;
+	box-shadow: 0 0 0 0 rgba(229, 72, 77, 0.6);
+	animation: onair 1.6s ease-out infinite;
+}
+#onair .oa-badge span {
+	padding: 4px 7px;
+	border-radius: 999px;
+	background: #f5c542;
+	color: #1a1a1a;
+	letter-spacing: 0.08em;
+}
+@keyframes onair {
+	to {
+		box-shadow: 0 0 0 9px rgba(229, 72, 77, 0);
+	}
+}
+#onair .oa-l3 {
+	position: fixed;
+	left: 22px;
+	bottom: 58px;
+	z-index: 6;
+	display: grid;
+	gap: 4px;
+	max-width: min(560px, calc(100vw - 44px));
+	padding: 14px 20px 14px 18px;
+	border-left: 4px solid #f5c542;
+	border-radius: 4px 12px 12px 4px;
+	background: linear-gradient(90deg, rgba(14, 17, 22, 0.9), rgba(14, 17, 22, 0.72));
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	color: #fff;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+	animation: l3in 0.35s ease-out;
+}
+@keyframes l3in {
+	from {
+		transform: translateX(-16px);
+		opacity: 0;
+	}
+}
+#onair .oa-l3 b {
+	font: 700 22px/1.15 var(--sans);
+	letter-spacing: -0.01em;
+}
+#onair .oa-l3 span {
+	font: 500 15px/1.3 var(--sans);
+	color: #f5c542;
+}
+#onair .oa-l3 small {
+	font: 13px/1.4 var(--sans);
+	color: #c4cad3;
+}
+#onair .oa-l3 span:empty,
+#onair .oa-l3 small:empty {
+	display: none;
+}
+#onair .oa-btns {
+	position: fixed;
+	top: 12px;
+	right: 12px;
+	z-index: 6;
+	display: flex;
+	gap: 6px;
+}
+#onair .oa-btns button {
+	height: 34px;
+	min-width: 34px;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 999px;
+	background: rgba(14, 17, 22, 0.78);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	color: #fff;
+	font: 600 13px/1 var(--sans);
+	cursor: pointer;
+}
+#onair .oa-btns button:hover {
+	background: rgba(14, 17, 22, 0.95);
+}
+@media (max-width: 760px) {
+	#onair .oa-badge {
+		top: 10px;
+		left: 12px;
+		transform: none;
+	}
+	#onair .oa-l3 {
+		left: 8px;
+		right: 8px;
+		bottom: 42px;
+		padding: 11px 14px;
+	}
+	#onair .oa-l3 b {
+		font-size: 18px;
+	}
+	#onair .oa-l3 span {
+		font-size: 13.5px;
+	}
+	#onair .oa-l3 small {
+		font-size: 12px;
 	}
 }

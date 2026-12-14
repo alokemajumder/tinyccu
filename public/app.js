@@ -2310,6 +2310,7 @@ function frame() {
 	// Following a selected aircraft moves the camera smoothly.
 	const T = replayTime();
 	shownT = T;
+	directorStep(nowMs);
 	if (follow && !tracks.has(follow)) follow = null; // gone out of range: back to the airport
 	if (follow) {
 		const tr = tracks.get(follow);
@@ -2378,7 +2379,7 @@ function frame() {
 	const rank = (o) => (o.hex === selected || o.hex === hover ? 0 : !o.st.gnd ? 1 : 2) * 2 + (labelled.has(o.hex) ? 0 : 1);
 	const nowLabelled = new Set();
 	for (const o of [...list].sort((p, q) => rank(p) - rank(q))) {
-		const forced = o.hex === selected || o.hex === hover;
+		const forced = o.hex === selected || o.hex === hover || (auto && o.hex === follow);
 		const veh = isVehicle(o.tr.info);
 		const show = forced || (veh ? cam.z > 1.1 : o.tr.parked ? cam.z > 0.7 : true);
 		if (!show) continue;
@@ -3341,15 +3342,176 @@ for (const ev of ["pointerdown", "wheel"])
 		() => {
 			userMoved = true;
 			homing = null; // the user takes over
+			stopAutopilot();
 		},
 		{ passive: true },
 	);
 $("#home").addEventListener("click", goHome);
 $("#tilt").addEventListener("click", cycleTilt);
+$("#watch").addEventListener("click", () => (auto ? stopAutopilot() : startAutopilot()));
+$("#oa-stop").addEventListener("click", stopAutopilot);
+$("#oa-full").addEventListener("click", () => toggleFullscreen());
+function toggleFullscreen() {
+	if (document.fullscreenElement) document.exitFullscreen?.();
+	else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+// ?watch starts in autopilot (for a TV or a second screen). Otherwise, after five quiet minutes
+// with nothing open, the camera starts directing itself; any touch takes it back.
+{
+	const wantWatch = QS.has("watch");
+	setInterval(() => {
+		if (auto || descent || !A) return;
+		if (wantWatch && !userMoved) return startAutopilot();
+		if (!selected && !openPage && performance.now() - lastInput > 5 * 60_000 && document.visibilityState === "visible") startAutopilot();
+	}, 2000);
+}
 live.addEventListener("contextmenu", (e) => e.preventDefault()); // right-drag tilts
 window.addEventListener("resize", () => {
 	requestAnimationFrame(() => A && !userMoved && !descent && fitAirport()); // after resize() updates W, H
 });
+/* --------------------------------------------------------------------------------------------
+ * Autopilot: the camera directs itself, like a live broadcast. It cuts to the most interesting
+ * thing happening (a landing beats a take-off beats a taxi beats an arrival far out), stays
+ * with it until the moment is over, and between movements tours the parked aircraft. Any touch,
+ * drag, scroll or key hands the camera back.
+ * ------------------------------------------------------------------------------------------ */
+
+let auto = null; // { hex, kind, since, tour: Set of hexes already toured }
+let autoTick = 0;
+
+/** What a track is doing right now, as a shot, with how much it is worth watching. */
+function shotFor(tr) {
+	const p = shownInfo(tr);
+	if (!p || isVehicle(p)) return null;
+	const st = tr.shown ?? stateAt(tr, shownT ?? replayTime());
+	if (!st) return null;
+	const dist = Math.hypot(st.x, st.y);
+	if (st.gnd) {
+		if (st.spd > 40) return { kind: p.phase === "dep" || p.route?.from?.icao === "VECC" ? "takeoff" : "rollout", score: 98, p, st };
+		if (st.spd > 4) return { kind: "taxi", score: 55, p, st };
+		return { kind: "parked", score: 10, p, st };
+	}
+	if (p.phase === "arr") {
+		if (st.alt < 4500 && dist < 22_000) return { kind: "final", score: 100 - dist / 1000, p, st };
+		if (dist < 60_000) return { kind: "inbound", score: 40 - dist / 3000, p, st };
+	}
+	if (p.phase === "dep" && dist < 30_000 && st.alt < 9000) return { kind: "climb", score: st.alt < 3000 ? 90 : 45, p, st };
+	return null;
+}
+
+/** Is the current shot still worth holding? */
+function shotLive(kind, shot, held) {
+	if (!shot) return false;
+	switch (kind) {
+		case "final":
+		case "rollout":
+			// Down, slowed and a beat to settle.
+			return shot.kind === "final" || shot.kind === "rollout" || (shot.kind === "taxi" && held < 12_000);
+		case "takeoff":
+		case "climb":
+			return (shot.kind === "takeoff" || shot.kind === "climb") && shot.st.alt < 5000;
+		case "taxi":
+			return shot.kind === "taxi" && held < 25_000;
+		case "inbound":
+			return shot.kind === "inbound" && held < 20_000;
+		case "parked":
+			return held < 9000;
+	}
+	return false;
+}
+
+/** Frame a shot: closer and lower for runway moments, wider for aircraft far out. */
+function frameShot(shot) {
+	const len = dims(shot.p)[0] || 40;
+	const [px, pitchDeg] = {
+		final: [120, 34],
+		rollout: [140, 34],
+		takeoff: [140, 34],
+		climb: [80, 40],
+		taxi: [150, 42],
+		inbound: [50, PITCH_DEFAULT],
+		parked: [170, 42],
+	}[shot.kind];
+	follow = shot.p.hex;
+	zoomGoal = { z: Math.min(Z_MAX, Math.max(Z_MIN, px / len)), sx: W / 2, sy: H / 2 };
+	tiltTo(pitchDeg);
+}
+
+function directorStep(nowMs) {
+	if (!auto || nowMs - autoTick < 500) return;
+	autoTick = nowMs;
+	const shots = [];
+	for (const [, tr] of tracks) {
+		const sh = shotFor(tr);
+		if (sh) shots.push(sh);
+	}
+	const cur = auto.hex && tracks.get(auto.hex) ? shotFor(tracks.get(auto.hex)) : null;
+	const held = nowMs - auto.since;
+	const best = shots.filter((x) => x.kind !== "parked").sort((a, b) => b.score - a.score)[0];
+	let next = null;
+	if (!shotLive(auto.kind, cur, held)) next = best;
+	// Something much better (a landing while touring the apron) cuts in after a minimum shot.
+	else if (best && best.p.hex !== auto.hex && held > 8000 && best.score > (cur?.score ?? 0) + 30) next = best;
+	if (!next && !shotLive(auto.kind, cur, held)) {
+		// Quiet: tour the apron, one parked aircraft after another.
+		const parked = shots.filter((x) => x.kind === "parked" && !auto.tour.has(x.p.hex));
+		if (!parked.length) auto.tour.clear();
+		next = parked[Math.floor(Math.random() * parked.length)] ?? shots.find((x) => x.kind === "parked") ?? null;
+		if (next) auto.tour.add(next.p.hex);
+	}
+	if (next && (next.p.hex !== auto.hex || next.kind !== auto.kind)) {
+		auto.hex = next.p.hex;
+		auto.kind = next.kind;
+		auto.since = nowMs;
+		frameShot(next);
+	} else if (!next && !cur) {
+		// Nothing at all: the whole airport.
+		auto.hex = null;
+		auto.kind = null;
+		if (follow) goHome();
+	}
+	renderOnAir(auto.hex ? (cur && cur.p.hex === auto.hex ? cur : next) : null);
+}
+
+const SHOT_TAG = { final: "ON FINAL", rollout: "LANDING", takeoff: "TAKE-OFF", climb: "DEPARTING", taxi: "TAXIING", inbound: "INBOUND", parked: "ON STAND" };
+function renderOnAir(shot) {
+	const el = $("#onair");
+	if (!el) return;
+	if (!shot) {
+		$("#oa-tag").textContent = "WATCHING";
+		$("#oa-title").textContent = "Kolkata airport";
+		$("#oa-sub").textContent = "Waiting for the next movement";
+		$("#oa-line").textContent = "";
+		return;
+	}
+	const p = shot.p;
+	$("#oa-tag").textContent = SHOT_TAG[shot.kind] ?? "LIVE";
+	$("#oa-title").textContent = `${flightName(p)}${p.airline?.name ? ` · ${p.airline.name}` : ""}`;
+	$("#oa-sub").textContent = p.route ? `${cityOf(p.route.from)} → ${cityOf(p.route.to)}` : p.type || "";
+	$("#oa-line").textContent = statusSentence(p, shot.st);
+}
+
+function startAutopilot() {
+	if (auto || descent) return;
+	select(null);
+	closeDrawer();
+	hideHint();
+	auto = { hex: null, kind: null, since: 0, tour: new Set() };
+	autoTick = 0;
+	document.body.classList.add("autopilot");
+	$("#onair").hidden = false;
+	$("#watch")?.setAttribute("aria-pressed", "true");
+}
+function stopAutopilot() {
+	if (!auto) return;
+	auto = null;
+	follow = null;
+	document.body.classList.remove("autopilot");
+	$("#onair").hidden = true;
+	$("#watch")?.setAttribute("aria-pressed", "false");
+	tiltTo(PITCH_DEFAULT);
+}
+
 function markMoved() {
 	baseDirty = true;
 	lastInput = performance.now();
@@ -3567,6 +3729,13 @@ live.addEventListener(
 	{ passive: false },
 );
 window.addEventListener("keydown", (e) => {
+	if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName ?? "")) return;
+	if (e.key === "w" || e.key === "W") {
+		auto ? stopAutopilot() : startAutopilot();
+		return;
+	}
+	if (auto && !["f", "F", "Shift", "Meta", "Control", "Alt"].includes(e.key)) stopAutopilot();
+	if ((e.key === "f" || e.key === "F") && auto) toggleFullscreen();
 	if (e.key === "Escape") {
 		select(null);
 		follow = null;
